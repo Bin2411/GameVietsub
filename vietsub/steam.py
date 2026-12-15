@@ -104,6 +104,8 @@ class Game:
     last_played: int = 0         # thời điểm chơi gần nhất (unix), lấy từ cấu hình Steam của tài khoản
     playtime_min: int = 0        # tổng số phút đã chơi
     playtime_2wks_min: int = 0   # số phút chơi trong 2 tuần qua
+    last_updated: int = 0        # lần cuối Steam cập nhật bản cài trên máy (unix)
+    update_pending: bool = False # Steam đã có bản mới nhưng máy chưa tải/cài xong
 
     @property
     def key(self) -> str:
@@ -135,9 +137,13 @@ def list_games(steam_root: Path | None, extra_libs: list[str] | None = None) -> 
             path = apps / "common" / installdir
             if path.is_dir():
                 flags = int(st.get("StateFlags", 4) or 4)
+                target, build = str(st.get("TargetBuildID", "") or ""), str(st.get("buildid", "") or "")
                 games[appid or name] = Game(name=name, path=path, appid=appid,
                                             size_bytes=int(st.get("SizeOnDisk", 0) or 0),
-                                            installed=bool(flags & 4) and not flags & 1024)
+                                            installed=bool(flags & 4) and not flags & 1024,
+                                            last_updated=_int(st.get("LastUpdated", 0)),
+                                            update_pending=bool(flags & 2) or bool(target and target != "0"
+                                                                                   and target != build))
     return sorted(games.values(), key=lambda g: g.name.lower())
 
 

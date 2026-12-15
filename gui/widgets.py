@@ -7,9 +7,10 @@ import math
 from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF,
                             QPropertyAnimation, QRect, QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer,
                             QVariantAnimation, Property, QPauseAnimation)
-from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPalette, QPen,
+                           QPixmap)
 from PySide6.QtWidgets import (QGraphicsOpacityEffect, QHBoxLayout, QLabel, QProgressBar, QStyle,
-                               QStyledItemDelegate, QStyleOptionViewItem, QWidget)
+                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QWidget)
 
 from . import theme
 
@@ -39,7 +40,7 @@ def fade_in(w: QWidget, ms: int = 260, slide: int = 0) -> None:
 
 class Toast(QLabel):
     """Thông báo nhỏ trượt vào từ góc trên bên phải rồi tự biến mất."""
-    COLORS = {"info": theme.BLUE, "ok": theme.GREEN, "warn": theme.GOLD, "error": theme.ACCENT}
+    COLORS = {"info": theme.BLUE, "ok": theme.GREEN, "warn": theme.GOLD, "error": theme.RED}
     _active: list["Toast"] = []
 
     def __init__(self, parent: QWidget, text: str, kind: str = "info", ms: int = 3800):
@@ -86,7 +87,7 @@ class Toast(QLabel):
 # ---------------------------------------------------------------- vòng quay chờ
 
 class Spinner(QWidget):
-    def __init__(self, parent=None, size: int = 18, color: str = theme.GOLD):
+    def __init__(self, parent=None, size: int = 18, color: str = theme.ACCENT_2):
         super().__init__(parent)
         self.setFixedSize(size, size)
         self._angle = 0
@@ -145,6 +146,42 @@ class SmoothProgress(QProgressBar):
             self.setRange(0, 1000)
 
 
+# ---------------------------------------------------------------- tiến trình chung ở thanh trên cùng
+
+class TaskProgress(QWidget):
+    """Tên việc đang chạy + thanh chạy từ 0 đến 100% + số phần trăm. Tự ẩn khi mọi việc xong."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(10)
+        self.label = QLabel(""); self.label.setStyleSheet(f"color: {theme.TEXT}; font-size: 9.5pt;")
+        self.bar = SmoothProgress(); self.bar.setFixedWidth(240)
+        self.bar._anim.setDuration(600)
+        self.pct = QLabel("0%"); self.pct.setFixedWidth(44)
+        self.pct.setStyleSheet(f"color: {theme.ACCENT_2}; font-weight: 700; font-size: 10pt;")
+        self.pct.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lay.addWidget(self.label); lay.addWidget(self.bar); lay.addWidget(self.pct)
+        self.bar.valueChanged.connect(lambda v: self.pct.setText(f"{v // 10}%"))
+        self._hide_timer = QTimer(self); self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(self.hide)
+        self.hide()
+
+    def update_state(self, label: str, frac: float):
+        self._hide_timer.stop()
+        if not self.isVisible():
+            self.bar._anim.stop(); self.bar.setValue(0); self.show()
+        self.label.setText(label)
+        target = int(1000 * max(0.0, min(1.0, frac)))
+        if target < self.bar.value():          # việc mới bắt đầu sau khi việc cũ xong: chạy lại từ 0
+            self.bar._anim.stop(); self.bar.setValue(0)
+        self.bar.animate_to(target, 1000)
+
+    def finish(self, label: str = "Xong"):
+        self.label.setText(label)
+        self.bar.animate_to(1000, 1000)
+        self._hide_timer.start(1600)
+
+
 # ---------------------------------------------------------------- các bước làm việc
 
 class StepBar(QWidget):
@@ -198,17 +235,17 @@ class StepBar(QWidget):
             frac = min(self._fill, n - 1)
             x_end = xs[0] + (xs[-1] - xs[0]) * frac / (n - 1)
             g = QLinearGradient(xs[0], 0, xs[-1], 0)
-            g.setColorAt(0, QColor(theme.ACCENT)); g.setColorAt(1, QColor(theme.GOLD))
+            g.setColorAt(0, QColor(theme.ACCENT)); g.setColorAt(1, QColor(theme.ACCENT_2))
             p.setPen(QPen(QBrush(g), 3, Qt.SolidLine, Qt.RoundCap))
             p.drawLine(xs[0], cy, int(x_end), cy)
         f = QFont(self.font()); f.setPointSizeF(8.5)
         for i, (x, label) in enumerate(zip(xs, self.STEPS)):
             is_done, is_active = i <= self.done, i == self.active
             if is_active:
-                halo = QColor(theme.GOLD); halo.setAlphaF(0.35 * (1 - self._pulse))
+                halo = QColor(theme.ACCENT_2); halo.setAlphaF(0.35 * (1 - self._pulse))
                 rr = 9 + 9 * self._pulse
                 p.setPen(Qt.NoPen); p.setBrush(halo); p.drawEllipse(QPointF(x, cy), rr, rr)
-            color = QColor(theme.GREEN if is_done and not is_active else theme.GOLD if is_active else theme.SURFACE_2)
+            color = QColor(theme.GREEN if is_done and not is_active else theme.ACCENT if is_active else theme.SURFACE_2)
             p.setPen(QPen(QColor(theme.BORDER) if not (is_done or is_active) else color, 2))
             p.setBrush(color)
             p.drawEllipse(QPointF(x, cy), 9, 9)
@@ -221,9 +258,70 @@ class StepBar(QWidget):
             p.drawText(QRectF(x - 70, cy + 13, 140, 18), Qt.AlignHCenter | Qt.AlignTop, label)
 
 
+# ---------------------------------------------------------------- bảng game
+
+class GameTable(QTableWidget):
+    """Bảng chọn game: cả hàng sáng lên khi rê chuột, con trỏ bàn tay, hàng đang chọn có vạch đỏ bên trái."""
+
+    def __init__(self, rows: int, cols: int, parent=None):
+        super().__init__(rows, cols, parent)
+        self.hover_row = -1
+        self.setMouseTracking(True)
+        self.viewport().setMouseTracking(True)
+        self.viewport().setCursor(Qt.PointingHandCursor)
+
+    def mouseMoveEvent(self, e):
+        r = self.rowAt(int(e.position().y()))
+        if r != self.hover_row:
+            self.hover_row = r
+            self.viewport().update()
+        super().mouseMoveEvent(e)
+
+    def leaveEvent(self, e):
+        self.hover_row = -1
+        self.viewport().update()
+        super().leaveEvent(e)
+
+
+class RowDelegate(QStyledItemDelegate):
+    """Tự vẽ nền của hàng (xen kẽ / rê chuột / đang chọn) để cả hàng đổi màu cùng lúc và thật rõ."""
+
+    def __init__(self, table):
+        super().__init__(table)
+        self.table = table
+
+    def paint_background(self, p: QPainter, opt: QStyleOptionViewItem, idx) -> QStyleOptionViewItem:
+        sel = bool(opt.state & QStyle.State_Selected)
+        hover = idx.row() == getattr(self.table, "hover_row", -1)
+        if sel:
+            bg = QColor(theme.ROW_SELECTED)
+        elif hover:
+            bg = QColor(theme.ROW_HOVER)
+        else:
+            bg = QColor(theme.ROW_ALT if idx.row() % 2 else theme.ROW)
+        p.fillRect(opt.rect, bg)
+        if sel and idx.column() == 0:
+            p.fillRect(QRectF(opt.rect.x(), opt.rect.y(), 4, opt.rect.height()), QColor(theme.ACCENT))
+        o = QStyleOptionViewItem(opt)
+        self.initStyleOption(o, idx)
+        o.state &= ~(QStyle.State_Selected | QStyle.State_MouseOver | QStyle.State_HasFocus)
+        o.backgroundBrush = QBrush(Qt.NoBrush)
+        if sel or hover:
+            o.palette.setColor(QPalette.Text, QColor("#ffffff"))
+            if idx.column() == 0:
+                o.font.setBold(sel)
+        if idx.column() == 0:
+            o.rect = o.rect.adjusted(6, 0, 0, 0)
+        return o
+
+    def paint(self, p: QPainter, opt: QStyleOptionViewItem, idx):
+        o = self.paint_background(p, opt, idx)
+        o.widget.style().drawControl(QStyle.CE_ItemViewItem, o, p, o.widget)
+
+
 # ---------------------------------------------------------------- huy hiệu trong bảng
 
-class BadgeDelegate(QStyledItemDelegate):
+class BadgeDelegate(RowDelegate):
     """Vẽ cột "Tiếng Việt" thành huy hiệu bo tròn; ô đang tra thì nhấp nháy."""
 
     def __init__(self, table, colors: dict[str, str]):
@@ -243,11 +341,8 @@ class BadgeDelegate(QStyledItemDelegate):
         self.table.viewport().update()
 
     def paint(self, p: QPainter, opt: QStyleOptionViewItem, idx):
-        o = QStyleOptionViewItem(opt)
-        self.initStyleOption(o, idx)
+        o = self.paint_background(p, opt, idx)
         text, cat = o.text, idx.data(Qt.UserRole + 1) or "unknown"
-        o.text = ""
-        o.widget.style().drawControl(QStyle.CE_ItemViewItem, o, p, o.widget)
         if not text:
             return
         p.save()
@@ -255,12 +350,13 @@ class BadgeDelegate(QStyledItemDelegate):
         c = QColor(self.colors.get(cat, theme.GRAY))
         fm = o.fontMetrics
         w = fm.horizontalAdvance(text) + 34
-        r = QRectF(o.rect.x() + 8, o.rect.center().y() - 11, min(w, o.rect.width() - 12), 22)
+        bw = min(w, o.rect.width() - 12)
+        r = QRectF(o.rect.center().x() - bw / 2, o.rect.center().y() - 11, bw, 22)   # căn giữa ô
         bg = QColor(c)
         alpha = 0.18
         if cat == "pending":
             alpha = 0.10 + 0.14 * (0.5 + 0.5 * math.sin(self.phase * 2 * math.pi))
-        bg.setAlphaF(alpha)
+        bg.setAlphaF(min(1.0, alpha + 0.08))
         p.setPen(Qt.NoPen); p.setBrush(bg); p.drawRoundedRect(r, 11, 11)
         p.setBrush(c); p.drawEllipse(QPointF(r.x() + 10, r.center().y()), 3, 3)
         p.setPen(c.lighter(125))

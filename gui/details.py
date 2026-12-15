@@ -122,7 +122,7 @@ class HeroBanner(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setFixedHeight(190)
+        self.setFixedHeight(300)
         self.hero: QPixmap | None = None
         self.logo: QPixmap | None = None
         self.title = ""
@@ -140,7 +140,23 @@ class HeroBanner(QWidget):
             self.hero = None
         if self.logo is not None and self.logo.isNull():
             self.logo = None
+        self._fit()
         self._anim.stop(); self._anim.start()
+
+    def _ratio(self) -> float:
+        """Chiều cao / chiều rộng: theo đúng tỉ lệ ảnh để hiện đủ cả hình, không cắt."""
+        if self.hero is not None and self.hero.width():
+            return self.hero.height() / self.hero.width()
+        return 0.42
+
+    def _fit(self):
+        h = max(120, int(round(self.width() * self._ratio())))
+        if h != self.height():
+            self.setFixedHeight(h)
+
+    def resizeEvent(self, e):
+        self._fit()
+        super().resizeEvent(e)
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -150,22 +166,21 @@ class HeroBanner(QWidget):
         p.fillRect(r, QColor(theme.SURFACE))
         if self.hero:
             p.setOpacity(self._fade)
-            pm = self.hero.scaled(self.size(), Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
-            x = (pm.width() - self.width()) // 2
-            y = int((pm.height() - self.height()) * 0.35)
-            p.drawPixmap(0, 0, pm, x, y, self.width(), self.height())
+            pm = self.hero.scaled(self.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            p.drawPixmap((self.width() - pm.width()) // 2, (self.height() - pm.height()) // 2, pm)
             p.setOpacity(1.0)
         else:
             g = QLinearGradient(0, 0, self.width(), self.height())
-            g.setColorAt(0, QColor("#3a1418")); g.setColorAt(1, QColor("#1a1d26"))
+            g.setColorAt(0, QColor("#0f3557")); g.setColorAt(1, QColor("#1a1d26"))
             p.fillRect(r, g)
-        shade = QLinearGradient(0, self.height() * 0.35, 0, self.height())
-        shade.setColorAt(0, QColor(15, 17, 21, 0)); shade.setColorAt(1, QColor(15, 17, 21, 235))
+        shade = QLinearGradient(0, self.height() * 0.5, 0, self.height())
+        shade.setColorAt(0, QColor(15, 17, 21, 0)); shade.setColorAt(1, QColor(15, 17, 21, 190))
         p.fillRect(r, shade)
         if self.logo:
-            lg = self.logo.scaled(int(self.width() * 0.42), 90, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+            lg = self.logo.scaled(int(self.width() * 0.45), int(self.height() * 0.42), Qt.KeepAspectRatio,
+                                  Qt.SmoothTransformation)
             p.setOpacity(self._fade)
-            p.drawPixmap(20, self.height() - lg.height() - 16, lg)
+            p.drawPixmap(18, self.height() - lg.height() - 14, lg)
         else:
             f = QFont(self.font()); f.setPointSize(20); f.setBold(True); p.setFont(f)
             p.setPen(QColor(0, 0, 0, 160))
@@ -185,14 +200,14 @@ class StatTile(QFrame):
         self.setStyleSheet(f"QFrame#tile {{ background: {theme.SURFACE_2}; border-radius: 10px; }}")
         lay = QVBoxLayout(self); lay.setContentsMargins(12, 9, 12, 9); lay.setSpacing(2)
         self.value = QLabel("—")
-        self.value.setStyleSheet("font-size: 13.5pt; font-weight: 700;")
+        self.value.setStyleSheet("font-size: 12pt; font-weight: 700;")
         cap = QLabel(label); cap.setObjectName("muted")
         cap.setStyleSheet(f"color: {theme.MUTED}; font-size: 8.5pt;")
         lay.addWidget(self.value); lay.addWidget(cap)
 
     def set(self, text: str, color: str | None = None):
         self.value.setText(text)
-        self.value.setStyleSheet(f"font-size: 13.5pt; font-weight: 700; color: {color or theme.TEXT};")
+        self.value.setStyleSheet(f"font-size: 12pt; font-weight: 700; color: {color or theme.TEXT};")
 
 
 def stat_grid(tiles: list[StatTile], cols: int) -> QGridLayout:
@@ -405,7 +420,7 @@ class FontPicker(QWidget):
         elif miss is None:
             self._say(theme.MUTED, f"{label}: không kiểm tra được bảng ký tự của font.")
         elif miss:
-            self._say(theme.ACCENT, f"⚠ {label} thiếu {len(miss)} ký tự tiếng Việt (vd. {''.join(miss[:10])}): "
+            self._say(theme.RED, f"⚠ {label} thiếu {len(miss)} ký tự tiếng Việt (vd. {''.join(miss[:10])}): "
                                     "chữ có dấu sẽ bị lỗi như ô xem trước bên dưới. Hãy đổi font hoặc bật \"Bỏ dấu\".")
         else:
             self._say(theme.GREEN, f"✓ {label} có đủ chữ tiếng Việt. Bên dưới là chữ sẽ hiện trong game.")
@@ -414,3 +429,102 @@ class FontPicker(QWidget):
     def _say(self, color: str, text: str):
         self.status.setText(text)
         self.status.setStyleSheet(f"color: {color};")
+
+
+# ---------------------------------------------------------------- tin cập nhật
+
+def _mini_pill(text: str, color: str) -> QLabel:
+    c = QColor(color)
+    lb = QLabel(text)
+    lb.setStyleSheet(f"QLabel {{ background: rgba({c.red()},{c.green()},{c.blue()},0.18); color: {c.lighter(120).name()};"
+                     " border-radius: 8px; padding: 1px 8px; font-size: 8pt; font-weight: 700; }")
+    return lb
+
+
+class NewsRow(QFrame):
+    """Một tin cập nhật: tiêu đề (bấm để mở trên Steam), nhãn Bản vá / Mới, thời gian, tóm tắt."""
+    clicked = Signal(object)
+
+    def __init__(self, item, is_new: bool = False, show_game: bool = False, parent=None):
+        super().__init__(parent)
+        self.item = item
+        self.setObjectName("newsRow")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setStyleSheet(f"QFrame#newsRow {{ background: transparent; border-radius: 8px; }}"
+                           f"QFrame#newsRow:hover {{ background: {theme.ROW_HOVER}; }}")
+        lay = QVBoxLayout(self); lay.setContentsMargins(10, 8, 10, 8); lay.setSpacing(3)
+        top = QHBoxLayout(); top.setSpacing(6)
+        if show_game:
+            g = QLabel(item.game); g.setStyleSheet(f"color: {theme.ACCENT}; font-weight: 700; font-size: 9pt;")
+            top.addWidget(g)
+        if is_new:
+            top.addWidget(_mini_pill("MỚI", theme.ACCENT))
+        if item.is_patch:
+            top.addWidget(_mini_pill("Bản vá", theme.GREEN))
+        top.addStretch(1)
+        when = QLabel(fmt_ago(item.date) if item.date else ""); when.setStyleSheet(f"color: {theme.MUTED}; font-size: 8.5pt;")
+        top.addWidget(when)
+        title = QLabel(item.title); title.setWordWrap(True)
+        title.setStyleSheet(f"font-weight: {700 if is_new else 600}; color: {'#ffffff' if is_new else theme.TEXT};")
+        lay.addLayout(top); lay.addWidget(title)
+        if item.summary:
+            s = QLabel(item.summary[:170] + ("…" if len(item.summary) > 170 else ""))
+            s.setWordWrap(True); s.setStyleSheet(f"color: {theme.MUTED}; font-size: 9pt;")
+            lay.addWidget(s)
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton:
+            self.clicked.emit(self.item)
+        super().mouseReleaseEvent(e)
+
+
+class NotificationPanel(QFrame):
+    """Bảng thông báo xổ xuống từ nút chuông: tin mới của các game trong thư viện."""
+    open_item = Signal(object)        # bấm một tin
+    mark_all = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup | Qt.FramelessWindowHint)
+        self.setObjectName("notifPanel")
+        self.setAttribute(Qt.WA_TranslucentBackground, False)
+        self.setStyleSheet(f"QFrame#notifPanel {{ background: {theme.SURFACE}; border: 1px solid {theme.BORDER};"
+                           " border-radius: 12px; }")
+        self.setFixedWidth(460)
+        lay = QVBoxLayout(self); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(8)
+        head = QHBoxLayout()
+        t = QLabel("Thông báo cập nhật"); t.setStyleSheet("font-size: 12pt; font-weight: 700;")
+        from PySide6.QtWidgets import QPushButton
+        self.btn_all = QPushButton("Đánh dấu đã đọc"); self.btn_all.setObjectName("ghost")
+        self.btn_all.setCursor(Qt.PointingHandCursor); self.btn_all.clicked.connect(self.mark_all.emit)
+        head.addWidget(t); head.addStretch(1); head.addWidget(self.btn_all)
+        self.sub = QLabel(""); self.sub.setStyleSheet(f"color: {theme.MUTED}; font-size: 9pt;")
+        self.scroll = QScrollArea(); self.scroll.setWidgetResizable(True); self.scroll.setFrameShape(QFrame.NoFrame)
+        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.body = QWidget(); self.list = QVBoxLayout(self.body)
+        self.list.setContentsMargins(0, 0, 4, 0); self.list.setSpacing(2)
+        self.scroll.setWidget(self.body)
+        lay.addLayout(head); lay.addWidget(self.sub); lay.addWidget(self.scroll, 1)
+        self.setFixedHeight(560)
+
+    def set_items(self, items: list, is_new, loading: bool = False):
+        while self.list.count():
+            it = self.list.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        n_new = sum(1 for i in items if is_new(i))
+        self.btn_all.setEnabled(bool(n_new))
+        if loading and not items:
+            self.sub.setText("Đang tải tin cập nhật của các game...")
+        elif not items:
+            self.sub.setText("Chưa có tin cập nhật nào trong 30 ngày qua.")
+        else:
+            self.sub.setText(f"{n_new} tin mới · {len(items)} tin trong 30 ngày qua")
+        for i in items:
+            row = NewsRow(i, is_new(i), show_game=True)
+            row.clicked.connect(self._pick)
+            self.list.addWidget(row)
+        self.list.addStretch(1)
+
+    def _pick(self, item):
+        self.hide()
+        self.open_item.emit(item)

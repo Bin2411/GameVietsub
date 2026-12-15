@@ -20,7 +20,45 @@ def test_window_builds(tmp_path):
     w.toast("xin chào", "ok")
     w.steps.set_state(0, 1)
     w.bar.animate_to(3, 10)
-    w.chips[4].click()   # lọc "Chưa có" không lỗi
+    for c in (w.f_vn, w.f_time, w.f_sort):          # mọi mục lọc / sắp xếp chạy không lỗi
+        for i in range(c.count()):
+            c.setCurrentIndex(i)
+    w._reset_filters()
+    w.close()
+
+
+def test_filter_and_sort(tmp_path):
+    from PySide6.QtWidgets import QApplication
+    from gui.app import MainWindow
+    from vietsub.steam import Game
+
+    QApplication.instance() or QApplication([])
+    w = MainWindow()
+    w._vn_running = False
+    w.games = [Game(name="beta", path=tmp_path / "b", playtime_min=30),
+               Game(name="Alpha", path=tmp_path / "a", playtime_min=0),
+               Game(name="Gamma", path=tmp_path / "c", playtime_min=4000, playtime_2wks_min=60)]
+    cats = {"beta": "steam", "Alpha": "none", "Gamma": "free"}
+    w._category = lambda g: cats[g.name]
+    names = lambda: [x.name for x in w._visible_games()]
+    assert names() == ["Alpha", "beta", "Gamma"]                     # A → Z, không phân biệt hoa thường
+    w.f_sort.setCurrentIndex(2)
+    assert names() == ["Gamma", "beta", "Alpha"]                     # chơi nhiều nhất
+    w.f_vn.setCurrentIndex(1)
+    assert names() == ["Gamma", "beta"]                              # đã có tiếng Việt
+    w.f_time.setCurrentIndex(5)
+    assert names() == ["Gamma"]                                      # trên 50 giờ
+    assert w.list.rowCount() == 1 and w.list.item(0, 3).text() == "66,7 giờ"
+    w._header_sort(0)
+    assert w.f_sort.currentIndex() == 0
+    w._build_filter_menu()                                           # menu "Lọc": chọn mục là lọc ngay
+    acts = {a.text().split("   ")[0]: a for a in w.filter_menu.actions() if a.text()}
+    assert acts["TIẾNG VIỆT"].isEnabled() is False
+    acts["Chưa có Việt hóa"].trigger()
+    assert w.f_vn.currentIndex() == 5 and "Lọc  ·  2" in w.btn_filter.text()
+    assert not w.list.verticalHeader().isHidden()                    # có số thứ tự
+    w._reset_filters()
+    assert w.list.rowCount() == 3
     w.close()
 
 
