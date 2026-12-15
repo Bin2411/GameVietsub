@@ -115,6 +115,13 @@ class Pipeline:
                 self.log(f"Không đọc được {t.path.name}: {e}")
                 continue
             units += got
+        for t in info.targets:  # ghi chú của bộ đọc: đã giải mã gì, game đã có tiếng Việt chưa...
+            for n in getattr(t.handler, "notes", None) or []:
+                if n not in info.notes:
+                    info.notes.append(n)
+                    self.log("• " + n)
+                    if "tiếng Việt" in n:
+                        info.flags.add("vi")
         files = len({u.file for u in units})
         self.log(f"Tìm thấy {len(units)} chuỗi trong {files} file.")
         for w in info.warnings:

@@ -6,6 +6,8 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..lang import has_non_latin
+
 
 @dataclass
 class TextUnit:
@@ -80,6 +82,10 @@ def is_translatable(s: str) -> bool:
     t = s.strip()
     if len(t) < 2 or not _HAS_LETTER.search(t):
         return False
+    if t in ("true", "false", "null", "none", "nan", "True", "False", "None", "NULL"):
+        return False
+    if re.fullmatch(r"\(\s*\w+\s*=[^()]*\)", t):  # (Action=UseItem): giá trị cấu hình
+        return False
     if _URLISH.match(t):
         return False
     if " " not in t and _IDENT.match(t):
@@ -87,6 +93,8 @@ def is_translatable(s: str) -> bool:
         if re.search(r"[_./\\:#@$0-9]", t) or re.search(r"[a-z][A-Z]", t):
             return False
     if _VI_MARKS.search(t):  # đã là tiếng Việt
+        return False
+    if has_non_latin(t):  # chỉ dịch từ tiếng Anh: bỏ chữ Trung, Nhật, Hàn, Nga, Thái...
         return False
     return True
 

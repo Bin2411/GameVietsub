@@ -5,9 +5,13 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from collections import Counter
+
+from .formats import larian, ue_pak
 from .formats import unity as unity_mod
 from .formats.base import Handler
-from .formats.generic import FORMATS, GenericHandler
+from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
+from .lang import language_of_name
 from .formats.renpy import RenpyHandler, renpy_script_files
 from .formats.rpgmaker import RpgMakerHandler, rpgmaker_data_files
 from .formats.unreal import LocresHandler
@@ -15,7 +19,9 @@ from .fonts import FONT_EXTS, find_font_files
 
 _LOC_NAME = re.compile(r"(loc|lang|text|string|dialog|i18n|l10n|translation|english|\ben\b|_en\b|en_us|subtitle|message)", re.I)
 _SKIP_DIRS = {"__pycache__", "MonoBleedingEdge", "Plugins", "D3D12", "Redist", "_CommonRedist", "directx",
-              "vcredist", "dotnet", "EasyAntiCheat", "BattlEye", "saves", "save", "cache", "logs", "crashpad"}
+              "vcredist", "dotnet", "EasyAntiCheat", "BattlEye", "saves", "save", "cache", "logs", "crashpad",
+              # mod bên thứ ba và trình nạp mod: không phải chữ gốc của game
+              "Mods", "mods", "BepInEx", "MelonLoader", "cached_mods", "SMAPI"}
 
 
 @dataclass
@@ -33,6 +39,7 @@ class EngineInfo:
     notes: list[str] = field(default_factory=list)       # thông tin
     warnings: list[str] = field(default_factory=list)    # hạn chế / việc người dùng cần làm
     paks: list[Path] = field(default_factory=list)       # Unreal .pak cần repak
+    flags: set[str] = field(default_factory=set)         # "vi": game đã có tiếng Việt
 
 
 def _walk(root: Path, max_depth: int = 6):
@@ -50,13 +57,43 @@ def _walk(root: Path, max_depth: int = 6):
             continue
 
 
-def _loose_text_targets(root: Path, limit_mb: float = 20) -> list[Target]:
+def _head(p: Path, n: int) -> bytes:
+    try:
+        with p.open("rb") as f:
+            return f.read(n)
+    except OSError:
+        return b""
+
+
+def _path_language(p: Path, stop: Path) -> str | None:
+    """Ngôn ngữ của file theo tên file hoặc tên thư mục chứa nó (French.json, Localization/de/ui.json...)."""
+    for part in [p.stem, *[q.name for q in p.parents if q != stop and stop in q.parents]]:
+        lang = language_of_name(part, strict=True)
+        if lang:
+            return lang
+    return None
+
+
+def _loose_text_targets(root: Path, limit_mb: float = 20, info: "EngineInfo | None" = None) -> list[Target]:
     out = []
     for p in _walk(root):
         ext = p.suffix.lower()
-        if ext in FORMATS and _LOC_NAME.search(p.stem) and p.stat().st_size < limit_mb * 1e6:
-            if re.search(r"(?:^|[_\-.\s])(fr|de|es|it|ja|jp|ko|kr|zh|cn|tw|ru|pt|pl|tr|br)(?:$|[_\-.\s])", p.stem, re.I):
-                continue  # file của ngôn ngữ khác
+        if ext not in FORMATS and ext != ".locres":
+            continue
+        lang = _path_language(p, root)
+        if lang == "vi" and info is not None and "vi" not in info.flags:
+            info.flags.add("vi")
+            info.notes.append(f"Game đã có sẵn tiếng Việt: {p.name}")
+        if lang in ("other", "vi"):
+            continue  # chỉ dịch từ tiếng Anh
+        if ext in FORMATS and (_LOC_NAME.search(p.stem) or lang == "en") and p.stat().st_size < limit_mb * 1e6:
+            if ext == ".xml" and info is not None and "vi" not in info.flags:
+                try:
+                    if xml_has_vietnamese(p.read_text(encoding="utf-8", errors="ignore")):
+                        info.flags.add("vi")
+                        info.notes.append(f"Game đã có sẵn tiếng Việt trong {p.name}")
+                except OSError:
+                    pass
             out.append(Target(p, GenericHandler()))
         elif ext == ".locres" and p.stat().st_size < limit_mb * 1e6:
             out.append(Target(p, LocresHandler()))
@@ -87,7 +124,17 @@ def _detect(root: Path) -> EngineInfo:
                                      "và dịch ngược bằng unrpyc trước, rồi quét lại.")
         info.fonts = [p for p in find_font_files(game) if "tl" not in p.parts]
         info.notes.append("Font mặc định của Ren'Py (DejaVuSans) có đủ chữ tiếng Việt.")
-        info.targets += [t for t in _loose_text_targets(game) if t.path.suffix != ".rpy"]
+        info.targets += [t for t in _loose_text_targets(game, info=info) if t.path.suffix != ".rpy"]
+        return info
+
+    # ---------------- Larian (Baldur's Gate 3, Divinity: Original Sin 2)
+    if larian.english_paks(root):
+        info = EngineInfo("Larian (LSPK)", root)
+        if not larian.available():
+            info.warnings.append("Thiếu thư viện lz4 nên chưa đọc được gói .pak của Larian.")
+            return info
+        info.targets = [Target(p, larian.LarianLocaHandler()) for p in larian.english_paks(root)]
+        info.notes.append("Chữ tiếng Anh nằm trong Localization/English.pak; app dựng lại gói này khi ghi.")
         return info
 
     # ---------------- RPG Maker MV / MZ
@@ -114,7 +161,7 @@ def _detect(root: Path) -> EngineInfo:
         if "gameassembly.dll" in names:
             info.notes.append("Unity IL2CPP.")
         for d in data_dirs:
-            info.targets += _loose_text_targets(d / "StreamingAssets") if (d / "StreamingAssets").is_dir() else []
+            info.targets += _loose_text_targets(d / "StreamingAssets", info=info) if (d / "StreamingAssets").is_dir() else []
             assets = [p for p in d.glob("*.assets")] + [p for p in d.glob("data.unity3d")]
             if (d / "StreamingAssets").is_dir():
                 assets += [p for p in (d / "StreamingAssets").rglob("*.bundle")
@@ -132,24 +179,40 @@ def _detect(root: Path) -> EngineInfo:
         return info
 
     # ---------------- Unreal
+    # ---------------- RE Engine (Capcom: Resident Evil, Monster Hunter, PRAGMATA...): gói .pak bắt đầu bằng "KPKA"
+    re_paks = [p for p in root.glob("*.pak") if _head(p, 4) == b"KPKA"]
+    if re_paks:
+        info = EngineInfo("RE Engine (Capcom)", root)
+        info.warnings.append("Gói .pak của RE Engine (KPKA, tên file băm, có mục mã hóa) chưa được hỗ trợ ở bản này.")
+        return info
+
     paks = [p for p in _walk(root) if p.suffix.lower() == ".pak"]
     if paks or any(p.suffix.lower() == ".uproject" for p in root.iterdir() if p.is_file()) or \
             (root / "Engine" / "Binaries").is_dir():
         info = EngineInfo("Unreal Engine", root)
-        info.targets = [t for t in _loose_text_targets(root) if isinstance(t.handler, LocresHandler)]
-        info.paks = paks
+        info.targets = [t for t in _loose_text_targets(root, info=info) if isinstance(t.handler, LocresHandler)]
         if any(p.suffix.lower() == ".utoc" for p in _walk(root)):
-            info.notes.append("Game dùng IoStore (UE5); file .locres thường vẫn nằm trong .pak.")
-        if not info.targets and paks:
-            info.warnings.append("Chữ nằm trong gói .pak. Cần công cụ repak (đặt repak.exe vào thư mục tools "
-                                 "của app) để giải nén; gói mã hóa AES thì không làm được.")
+            info.notes.append("Game dùng IoStore (UE5); file .locres vẫn nằm trong .pak.")
+        sources, pak_notes = ue_pak.find_english_locres(paks, root)
+        info.notes += pak_notes
+        if sources:
+            dirs = Counter(s.pak.parent for s in sources.values())
+            patch = dirs.most_common(1)[0][0] / ue_pak.PATCH_NAME
+            info.targets.append(Target(patch, ue_pak.UnrealPakHandler(sources, root)))
+            info.notes.append(f"Đọc {len(sources)} file .locres tiếng Anh trong gói .pak; bản dịch được ghi vào "
+                              f"gói vá {ue_pak.PATCH_NAME} (xóa gói này là về bản gốc).")
+        elif paks:
+            info.paks = paks
+            info.warnings.append("Chưa lấy được file chữ: gói .pak bị mã hóa AES" if pak_notes else
+                                 "Gói .pak không có file .locres tiếng Anh: chữ của game có thể nằm trong "
+                                 "DataTable/StringTable (.uasset), bản này chưa hỗ trợ.")
         info.warnings.append("Font của Unreal nằm trong .pak; nếu chữ có dấu hiện ô vuông, hãy bật \"bỏ dấu\".")
         return info
 
     # ---------------- Godot
     if any(p.suffix.lower() == ".pck" for p in root.iterdir() if p.is_file()) or (root / "project.godot").exists():
         info = EngineInfo("Godot", root)
-        info.targets = _loose_text_targets(root)
+        info.targets = _loose_text_targets(root, info=info)
         if not (root / "project.godot").exists():
             info.warnings.append("Dữ liệu Godot nằm trong file .pck. Cần giải nén bằng GDRE Tools rồi trỏ app vào "
                                  "thư mục đã giải nén; sau đó đóng gói lại.")
@@ -168,7 +231,7 @@ def _detect(root: Path) -> EngineInfo:
 
     # ---------------- Không rõ: tìm file chữ rời
     info = EngineInfo("Không rõ engine", root)
-    info.targets = _loose_text_targets(root)
+    info.targets = _loose_text_targets(root, info=info)
     info.fonts = [p for p in find_font_files(root) if p.suffix.lower() in FONT_EXTS]
     if not info.targets:
         info.warnings.append("Không tìm thấy file chữ dạng rời (json/csv/xml/po/ini/locres).")

@@ -14,6 +14,7 @@ import re
 from html import escape as xml_escape, unescape as xml_unescape
 from pathlib import Path
 
+from ..lang import VI_NOTE, language_of_name, looks_vietnamese
 from .base import Handler, TextUnit, is_translatable, read_text, write_text
 
 # ======================================================================= JSON
@@ -36,7 +37,78 @@ def _json_walk(node, path, out, parent_key=None):
             out.append(("/".join(map(str, path)), node, str(parent_key or "")))
 
 
+_JSTR = re.compile(r'"(?:[^"\\]|\\.)*"', re.S)
+
+
+def _jsonc_tokens(text: str):
+    """Duyệt JSON có thể kèm chú thích // và /* */ (JSONC, như file của Subnautica).
+    Trả về các chuỗi GIÁ TRỊ: (start, end, value, path, parent_key). Ném ValueError nếu không phải JSON."""
+    i, n = 0, len(text)
+    stack: list = []          # mỗi tầng: [kiểu '{' hoặc '[', khóa/chỉ số hiện tại]
+    out, expect_key, seen = [], False, False
+    while i < n:
+        c = text[i]
+        if c in " \t\r\n﻿,":
+            if c == "," and stack:
+                top = stack[-1]
+                if top[0] == "[":
+                    top[1] += 1
+                else:
+                    expect_key = True
+            i += 1
+        elif text.startswith("//", i):
+            j = text.find("\n", i); i = n if j < 0 else j
+        elif text.startswith("/*", i):
+            j = text.find("*/", i + 2)
+            if j < 0:
+                raise ValueError("chú thích không đóng")
+            i = j + 2
+        elif c == "{":
+            stack.append(["{", None]); expect_key = True; seen = True; i += 1
+        elif c == "[":
+            stack.append(["[", 0]); expect_key = False; seen = True; i += 1
+        elif c in "}]":
+            if not stack:
+                raise ValueError("thừa dấu đóng")
+            stack.pop(); expect_key = False; i += 1
+        elif c == ":":
+            expect_key = False; i += 1
+        elif c == '"':
+            m = _JSTR.match(text, i)
+            if not m:
+                raise ValueError("chuỗi không đóng")
+            val = json.loads(m.group(0), strict=False)  # cho phép xuống dòng thật trong chuỗi
+            if expect_key and stack and stack[-1][0] == "{":
+                stack[-1][1] = val
+            else:
+                path = [t[1] for t in stack]
+                parent = next((t[1] for t in reversed(stack) if t[0] == "{"), None)
+                out.append((m.start(), m.end(), val, path, parent))
+            seen = True
+            i = m.end()
+        else:
+            m = re.compile(r"-?\d[\d.eE+\-]*|true|false|null").match(text, i)
+            if not m:
+                raise ValueError(f"ký tự lạ ở vị trí {i}")
+            i = m.end()
+    if not seen or stack:
+        raise ValueError("JSON không hợp lệ")
+    return out
+
+
 def extract_json(text: str):
+    try:
+        return _extract_json_strict(text)
+    except ValueError:
+        pass
+    out = []
+    for _, _, val, path, parent in _jsonc_tokens(text):
+        if (parent is None or str(parent).lower() not in _SKIP_KEYS) and is_translatable(val):
+            out.append(("/".join(map(str, path)), val, str(parent or "")))
+    return out
+
+
+def _extract_json_strict(text: str):
     out: list = []
     _json_walk(json.loads(text), [], out)
     return out
@@ -60,7 +132,17 @@ def _json_indent(text: str):
 
 
 def apply_json(text: str, tr: dict) -> str:
-    data = _json_replace(json.loads(text), tr)
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        # JSONC: thay tại chỗ từng chuỗi, giữ nguyên chú thích và định dạng
+        parts, last = [], 0
+        for s, e, val, _, parent in _jsonc_tokens(text):
+            if val in tr and (parent is None or str(parent).lower() not in _SKIP_KEYS):
+                parts += [text[last:s], json.dumps(tr[val], ensure_ascii=False)]
+                last = e
+        return "".join(parts) + text[last:]
+    data = _json_replace(parsed, tr)
     indent = _json_indent(text)
     if indent is None:
         return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -87,8 +169,10 @@ def _csv_columns(rows):
         return None
     header = [h.strip().lower() for h in rows[0]]
     src = next((header.index(c) for c in _SRC_COLS if c in header), None)
+    if src is None:  # tên cột tiếng Anh khác: "English (US)", "en-US"...
+        src = next((i for i, h in enumerate(header) if language_of_name(h) == "en"), None)
     dst = next((header.index(c) for c in _VI_COLS if c in header), None)
-    if src is None and len(header) == 2:  # dạng key,value
+    if src is None and len(header) == 2 and language_of_name(header[1]) not in ("other", "vi"):  # dạng key,value
         src = 1
     if src is None:
         return None
@@ -224,7 +308,39 @@ _XML_CDATA = re.compile(r"<!\[CDATA\[(.*?)\]\]>", re.S)
 _XML_ATTR = re.compile(r'\b(text|label|title|desc|description|tooltip|caption|message|content)\s*=\s*"([^"]*)"', re.I)
 
 
+_XML_ELEM = re.compile(r"<([A-Za-z_][\w.\-]*)(\s[^<>]*)?>([^<]*)</\1\s*>")
+
+
+def _xml_lang_tags(text: str) -> dict[str, str] | None:
+    """Nếu file XML chia mỗi ngôn ngữ một thẻ (<ENGLISH>..</ENGLISH><FRENCH>..), trả về {thẻ: 'en'|'vi'|'other'}."""
+    tags = {}
+    for m in _XML_ELEM.finditer(text[:400000]):
+        tag = m.group(1)
+        if tag not in tags:
+            tags[tag] = language_of_name(tag)
+    langs = {t: l for t, l in tags.items() if l}
+    if sum(1 for l in langs.values() if l in ("other", "vi")) >= 2 and "en" in langs.values():
+        return langs
+    return None
+
+
+def xml_has_vietnamese(text: str) -> bool:
+    langs = _xml_lang_tags(text)
+    return bool(langs) and "vi" in langs.values()
+
+
 def extract_xml(text: str):
+    if "urn:schemas-microsoft-com:office:spreadsheet" in text[:3000]:
+        return []  # bảng Excel XML nhiều cột ngôn ngữ lẫn lộn: không đoán được cột tiếng Anh
+    langs = _xml_lang_tags(text)
+    if langs:  # file nhiều ngôn ngữ: chỉ lấy thẻ tiếng Anh
+        out = []
+        for m in _XML_ELEM.finditer(text):
+            if langs.get(m.group(1)) == "en":
+                s = xml_unescape(m.group(3)).strip()
+                if s and is_translatable(s):
+                    out.append((f"e{m.start()}", s, m.group(1)))
+        return out
     out = []
     for m in _XML_TEXT.finditer(text):
         raw = m.group(1)
@@ -241,6 +357,18 @@ def extract_xml(text: str):
 
 
 def apply_xml(text: str, tr: dict) -> str:
+    langs = _xml_lang_tags(text)
+    if langs:
+        def e_sub(m):
+            raw = m.group(3)
+            s = xml_unescape(raw).strip()
+            if langs.get(m.group(1)) != "en" or s not in tr:
+                return m.group(0)
+            lead, trail = raw[: len(raw) - len(raw.lstrip())], raw[len(raw.rstrip()):]
+            return (f"<{m.group(1)}{m.group(2) or ''}>{lead}{xml_escape(tr[s], quote=False)}{trail}"
+                    f"</{m.group(1)}>")
+        return _XML_ELEM.sub(e_sub, text)
+
     def t_sub(m):
         raw = m.group(1)
         s = xml_unescape(raw).strip()
@@ -297,6 +425,40 @@ def apply_ini(text: str, tr: dict) -> str:
     return "\n".join(lines)
 
 
+# ======================================================================= SJSON (Supergiant: Hades, Hades II...)
+# Dạng `Khóa = "giá trị"`, có chú thích /* */ và //, mảng/đối tượng không cần dấu phẩy.
+
+_SJ_TOKEN = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:[^"\\]|\\.)*"|([A-Za-z_$][\w$.]*)\s*=', re.S)
+_SJ_TEXT_KEYS = re.compile(r"(name|description|text|title|hint|tooltip|line|subtitle|label|message|flavor|"
+                           r"caption|prompt|quote|lore|summary|detail|header|body)", re.I)
+_SJ_ID_KEYS = re.compile(r"^(id|inheritfrom|speaker|event|lang|icon|sound|key|portrait|emote|cue)$", re.I)
+
+
+def _sjson_strings(text: str):
+    key = None
+    for m in _SJ_TOKEN.finditer(text):
+        tok = m.group(0)
+        if m.group(1):
+            key = m.group(1)
+        elif tok.startswith('"'):
+            if key and _SJ_TEXT_KEYS.search(key) and not _SJ_ID_KEYS.match(key):
+                yield m.start(), m.end(), json.loads(tok, strict=False), key
+            key = None
+
+
+def extract_sjson(text: str):
+    return [(f"{s}", v, k) for s, _, v, k in _sjson_strings(text) if is_translatable(v)]
+
+
+def apply_sjson(text: str, tr: dict) -> str:
+    parts, last = [], 0
+    for s, e, v, _ in _sjson_strings(text):
+        if v in tr:
+            parts += [text[last:s], json.dumps(tr[v], ensure_ascii=False)]
+            last = e
+    return "".join(parts) + text[last:]
+
+
 # ======================================================================= Handler cho file trên đĩa
 
 FORMATS = {
@@ -309,6 +471,7 @@ FORMATS = {
     ".properties": (extract_ini, apply_ini),
     ".cfg": (extract_ini, apply_ini),
     ".lang": (extract_ini, apply_ini),
+    ".sjson": (extract_sjson, apply_sjson),
 }
 
 
@@ -320,7 +483,11 @@ def guess_format(text: str) -> str | None:
             json.loads(text)
             return ".json"
         except ValueError:
-            pass
+            try:
+                _jsonc_tokens(text)
+                return ".json"
+            except ValueError:
+                pass
     if t.startswith("<"):
         return ".xml"
     if 'msgid "' in text and 'msgstr "' in text:
@@ -340,8 +507,12 @@ class GenericHandler(Handler):
     def _fmt(self, path: Path):
         return FORMATS[(self.ext or path.suffix).lower()]
 
+    notes: list[str] = []
+
     def extract(self, path: Path) -> list[TextUnit]:
         tf = read_text(path)
+        if looks_vietnamese(tf.text):
+            self.notes = [VI_NOTE]
         ex, _ = self._fmt(path)
         try:
             items = ex(tf.text)

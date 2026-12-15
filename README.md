@@ -52,13 +52,26 @@ Thay vì lưu key trong app, bạn có thể đặt biến môi trường `ANTHR
 |---|---|---|
 | Ren'Py | Lời thoại, lựa chọn, chuỗi giao diện trong file `.rpy`; tự xóa `.rpyc` để game biên dịch lại | Game chỉ có `.rpa`/`.rpyc`: cần giải nén bằng unrpa + unrpyc trước |
 | RPG Maker MV/MZ | `data/*.json`: hội thoại (gộp các dòng 401 thành một đoạn), lựa chọn, vật phẩm, kỹ năng, trạng thái, nhân vật, menu hệ thống; thay font trong `fonts/` | Game đóng gói bằng Enigma (chỉ có 1 file exe); plugin tự viết chuỗi trong file `.js` |
-| Unity | File chữ rời trong `StreamingAssets`; TextAsset dạng JSON/CSV/XML/PO trong `.assets` qua UnityPy; I2 Localization khi asset có typetree | Font TextMeshPro (dùng "Bỏ dấu"); chuỗi viết cứng trong code; bundle mã hóa. Phần đọc `.assets` chưa thử trên game thật |
-| Unreal Engine | File `.locres` (phiên bản 0–3) rời hoặc trong `.pak` (cần `repak.exe` đặt vào `%APPDATA%\GameVietsub\tools`); app tạo gói `zz_GameVietsub_..._P.pak` | `.pak` mã hóa AES; font trong pak (dùng "Bỏ dấu") |
+| Unity | File chữ rời trong `StreamingAssets`; TextAsset dạng JSON/CSV/XML/PO trong `.assets`/bundle qua UnityPy (tự đọc phiên bản Unity khi bundle bị xóa thông tin này); **TextAsset mã hóa AES (ECB/CBC, base64): khóa tự tìm trong code game** (DLL Mono hoặc `global-metadata.dat` IL2CPP), ghi lại đúng kiểu mã hóa; I2 Localization khi asset có typetree. Đã thử: Hollow Knight, Silksong | Font TextMeshPro (dùng "Bỏ dấu"); chuỗi viết cứng trong code; chữ trong MonoBehaviour riêng của từng game; bundle tên băm phải quét toàn bộ |
+| Unreal Engine | File `.locres` rời, hoặc **đọc thẳng trong `.pak`** (v3–v12, kể cả index UE5) không cần công cụ ngoài; nén Zlib/Gzip, Oodle (mượn `oo2core_*_win64.dll` của game hoặc game khác đã cài). Bản dịch ghi vào gói vá `zz_GameVietsub_P.pak`. Đã thử: Palworld, Lords of the Fallen, Subnautica 2 | `.pak` mã hóa AES (chưa tự tìm được khóa, vd. Lies of P); chữ trong DataTable/StringTable `.uasset` (vd. Palworld); font trong pak |
+| Larian (Baldur's Gate 3, DOS2) | Gói `.pak` LSPK v15–18 (LZ4/zlib), file `Localization/English.pak` → `.loca`; ghi lại bằng cách dựng lại gói | Gói chia nhiều phần (`_1.pak`) |
+| Supergiant (Hades, Hades II) | File `.sjson` trong `Content/Game/Text/en` | |
 | Godot | File `.csv`/`.po` rời (dự án đã giải nén) | Dữ liệu trong `.pck`: giải nén bằng GDRE Tools trước |
 | Khác | File rời JSON, CSV/TSV, XML, PO, INI/properties có tên gợi ý ngôn ngữ (`lang`, `localization`, `en`, `strings`...) | GameMaker (`data.win`), Kirikiri (`.xp3`), RPG Maker XP/VX/VX Ace |
 
-App không thể đảm bảo dịch được "mọi game": nhiều game nén hoặc mã hóa dữ liệu, cần công cụ giải nén riêng,
-hoặc viết chữ thẳng trong code.
+**Chỉ dịch từ tiếng Anh:** app bỏ qua file/thư mục/thẻ XML/cột CSV của ngôn ngữ khác (French.json, `DE_...`,
+`<GERMAN>`, `zh-CN/`...) và chuỗi viết bằng chữ không phải Latin. Nếu game đã có sẵn tiếng Việt (file `Vietnamese.json`,
+thẻ `<Vietnamese>`) hoặc file "tiếng Anh" đã chứa tiếng Việt (đã cài bản Việt hóa), app báo trước khi dịch.
+
+**Bảng tiếng Việt khi chọn game:** app tra trên cửa hàng Steam xem game có sẵn tiếng Việt chính thức không, và tra
+danh sách công khai của các nhóm Cánh Cụt Team, The Red Team, Mê Việt Hóa, Tổ Mèo Cam (khớp theo mã game Steam
+khi nhóm ghi rõ, nếu không thì theo tên). Bảng ghi: Steam có sẵn / có bản miễn phí (nhóm nào) / chỉ có bản trả phí /
+chưa có; có ô lọc theo từng loại. App chỉ mở trang của nhóm, không tải hộ hay phát tán lại bản dịch.
+Nút **Kiểm tra file Việt hóa...** quét file tải về: độ uy tín của link nguồn, Windows Defender, nội dung file .zip
+(file giả dạng, script nguy hiểm, đường dẫn ra ngoài thư mục), chữ ký số của .exe và (tùy chọn, cần key) VirusTotal.
+
+App không thể đảm bảo dịch được "mọi game": mỗi engine/hãng có thể dùng định dạng hoặc cách mã hóa riêng.
+Bộ giải mã được chia theo engine (`vietsub/formats/`, `vietsub/crypto.py`) để thêm định dạng mới mà không đụng phần khác.
 
 ## 5. Cách app giữ chi phí thấp
 
