@@ -70,6 +70,59 @@ def _save_env(env, path: Path) -> None:
     path.write_bytes(data)
 
 
+def _font_files(data_dir: Path) -> list[Path]:
+    names = ["resources.assets", "globalgamemanagers", "data.unity3d"]
+    files = [data_dir / n for n in names if (data_dir / n).exists()]
+    files += sorted(p for p in data_dir.glob("sharedassets*.assets"))
+    return list(dict.fromkeys(files))
+
+
+def embedded_fonts(data_dir: Path, limit: int = 12) -> list[tuple[Path, str, bytes]]:
+    """Font TrueType/OpenType nằm trong file .assets của game: (file chứa, tên font, dữ liệu font)."""
+    out: list[tuple[Path, str, bytes]] = []
+    if not UnityPy or not data_dir:
+        return out
+    seen = set()
+    for f in _font_files(data_dir):
+        try:
+            env = _load(f)
+            objs = [o for o in env.objects if o.type.name == "Font"]
+        except Exception:
+            continue
+        for o in objs:
+            try:
+                d = o.read()
+                data = bytes(getattr(d, "m_FontData", b"") or b"")
+            except Exception:
+                continue
+            name = getattr(d, "m_Name", "") or "font"
+            if len(data) < 1000 or (name, len(data)) in seen:
+                continue
+            seen.add((name, len(data)))
+            out.append((f, name, data))
+            if len(out) >= limit:
+                return out
+    return out
+
+
+def replace_embedded_font(path: Path, names: set[str], new_data: bytes) -> int:
+    """Thay dữ liệu font trong file .assets (giữ tên font để game vẫn dùng). Cần sao lưu trước."""
+    env = _load(path)
+    n = 0
+    for o in env.objects:
+        if o.type.name != "Font":
+            continue
+        d = o.read()
+        if getattr(d, "m_Name", "") in names and getattr(d, "m_FontData", None):
+            old = d.m_FontData
+            d.m_FontData = list(new_data) if isinstance(old, list) else new_data
+            d.save()
+            n += 1
+    if n:
+        _save_env(env, path)
+    return n
+
+
 def _data_dir(path: Path) -> Path | None:
     for p in [path, *path.parents]:
         if p.name.endswith("_Data"):

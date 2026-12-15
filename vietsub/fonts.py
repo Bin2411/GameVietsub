@@ -71,5 +71,51 @@ def system_vietnamese_fonts() -> list[Path]:
     import os
 
     win = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
-    names = ["arial.ttf", "segoeui.ttf", "tahoma.ttf", "times.ttf", "verdana.ttf", "calibri.ttf"]
+    names = ["arial.ttf", "segoeui.ttf", "tahoma.ttf", "times.ttf", "verdana.ttf", "calibri.ttf",
+             "bahnschrift.ttf", "georgia.ttf", "trebuc.ttf", "cambria.ttc", "consola.ttf", "comic.ttf"]
     return [win / n for n in names if (win / n).exists()]
+
+
+def font_family_name(data: bytes) -> str:
+    """Tên hiển thị của font (bảng name), dùng cho danh sách chọn font."""
+    try:
+        from fontTools.ttLib import TTFont, TTCollection
+        font = TTCollection(io.BytesIO(data)).fonts[0] if data[:4] == b"ttcf" else TTFont(io.BytesIO(data), lazy=True)
+        name = font["name"]
+        return str(name.getBestFullName() or name.getBestFamilyName() or "")
+    except Exception:
+        return ""
+
+
+class GameFont:
+    """Một font của game: file font rời, hoặc font nằm trong file .assets của Unity."""
+
+    def __init__(self, name: str, kind: str, path: Path, data: bytes):
+        self.name, self.kind, self.path, self.data = name, kind, Path(path), data
+        self.missing = missing_glyphs(data)
+
+    @property
+    def ok(self) -> bool:
+        return self.missing is not None and not self.missing
+
+    @property
+    def label(self) -> str:
+        where = "file rời" if self.kind == "file" else f"trong {self.path.name}"
+        return f"{self.name} ({where})"
+
+
+def collect_game_fonts(font_files: list[Path], data_dir: Path | None = None, limit: int = 12) -> list[GameFont]:
+    out: list[GameFont] = []
+    for f in font_files[:limit]:
+        try:
+            out.append(GameFont(f.stem, "file", f, f.read_bytes()))
+        except OSError:
+            continue
+    if data_dir is not None and len(out) < limit:
+        try:
+            from .formats.unity import embedded_fonts
+            for path, name, data in embedded_fonts(data_dir, limit - len(out)):
+                out.append(GameFont(name, "unity", path, data))
+        except Exception:
+            pass
+    return out

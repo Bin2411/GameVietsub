@@ -102,6 +102,8 @@ class Game:
     genres: list[str] = field(default_factory=list)
     installed: bool = True       # False khi Steam đang tải/cập nhật dở
     last_played: int = 0         # thời điểm chơi gần nhất (unix), lấy từ cấu hình Steam của tài khoản
+    playtime_min: int = 0        # tổng số phút đã chơi
+    playtime_2wks_min: int = 0   # số phút chơi trong 2 tuần qua
 
     @property
     def key(self) -> str:
@@ -171,8 +173,12 @@ def current_user(steam_root: Path | None) -> SteamUser | None:
     return users[0] if users else None
 
 
-def last_played(steam_root: Path, user: SteamUser) -> dict[str, int]:
-    """appid -> thời điểm chơi gần nhất, đọc từ userdata/<id>/config/localconfig.vdf."""
+def _int(v) -> int:
+    return int(v) if str(v or "").isdigit() else 0
+
+
+def app_activity(steam_root: Path, user: SteamUser) -> dict[str, dict[str, int]]:
+    """appid -> {last_played, playtime, playtime_2wks} (phút), đọc từ userdata/<id>/config/localconfig.vdf."""
     vdf = steam_root / "userdata" / user.account_id / "config" / "localconfig.vdf"
     if not vdf.exists():
         return {}
@@ -183,9 +189,15 @@ def last_played(steam_root: Path, user: SteamUser) -> dict[str, int]:
     apps = next((v for kk, v in node.items() if kk.lower() == "apps" and isinstance(v, dict)), {})
     out = {}
     for appid, a in apps.items():
-        if isinstance(a, dict) and str(a.get("LastPlayed", "0")).isdigit():
-            out[appid] = int(a.get("LastPlayed", 0))
+        if isinstance(a, dict):
+            out[appid] = {"last_played": _int(a.get("LastPlayed")), "playtime": _int(a.get("Playtime")),
+                          "playtime_2wks": _int(a.get("Playtime2wks"))}
     return out
+
+
+def last_played(steam_root: Path, user: SteamUser) -> dict[str, int]:
+    """appid -> thời điểm chơi gần nhất."""
+    return {k: v["last_played"] for k, v in app_activity(steam_root, user).items() if v["last_played"]}
 
 
 def sync_library(steam_root: Path | None, extra_libs: list[str] | None = None) -> tuple[list[Game], SteamUser | None]:
@@ -193,11 +205,136 @@ def sync_library(steam_root: Path | None, extra_libs: list[str] | None = None) -
     games = list_games(steam_root, extra_libs)
     user = current_user(steam_root)
     if user and steam_root:
-        lp = last_played(steam_root, user)
+        act = app_activity(steam_root, user)
         for g in games:
-            g.last_played = lp.get(g.appid, 0)
+            a = act.get(g.appid, {})
+            g.last_played = a.get("last_played", 0)
+            g.playtime_min = a.get("playtime", 0)
+            g.playtime_2wks_min = a.get("playtime_2wks", 0)
         games.sort(key=lambda g: (-g.last_played, g.name.lower()))
     return games, user
+
+
+# ---------------------------------------------------------------- thành tựu và ảnh của game (dữ liệu Steam lưu trên máy)
+
+def parse_binary_kv(data: bytes, i: int = 0) -> tuple[dict, int]:
+    """KeyValues dạng nhị phân của Steam (appcache/stats/*.bin)."""
+    out: dict = {}
+    while i < len(data):
+        t = data[i]
+        i += 1
+        if t in (0x08, 0x0B):
+            return out, i
+        j = data.index(b"\0", i)
+        name = data[i:j].decode("utf-8", "replace")
+        i = j + 1
+        if t == 0x00:
+            out[name], i = parse_binary_kv(data, i)
+        elif t == 0x01:
+            j = data.index(b"\0", i)
+            out[name] = data[i:j].decode("utf-8", "replace")
+            i = j + 1
+        elif t in (0x02, 0x04, 0x06):
+            out[name] = int.from_bytes(data[i:i + 4], "little", signed=True)
+            i += 4
+        elif t == 0x03:
+            import struct
+            out[name] = struct.unpack_from("<f", data, i)[0]
+            i += 4
+        elif t in (0x07, 0x0A):
+            out[name] = int.from_bytes(data[i:i + 8], "little", signed=t == 0x0A)
+            i += 8
+        else:
+            raise ValueError(f"Kiểu dữ liệu lạ {t:#x} tại vị trí {i}")
+    return out, i
+
+
+@dataclass
+class Achievement:
+    api: str
+    name: str
+    desc: str
+    unlocked: bool
+    time: int = 0
+    hidden: bool = False
+    icon: str = ""          # URL ảnh màu
+    icon_gray: str = ""     # URL ảnh xám (chưa đạt)
+
+
+ICON_URL = "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{appid}/{file}"
+
+
+def _loc(d, lang: str) -> str:
+    if isinstance(d, dict):
+        return str(d.get(lang) or d.get("english") or next((v for k, v in d.items() if k != "token"), ""))
+    return str(d or "")
+
+
+def achievements(steam_root: Path | None, user: SteamUser | None, appid: str,
+                 lang: str = "vietnamese") -> list[Achievement] | None:
+    """Danh sách thành tựu (đã đạt trước, mới nhất lên đầu). None nếu game không có thành tựu/không có dữ liệu."""
+    if not steam_root or not appid:
+        return None
+    stats = steam_root / "appcache" / "stats"
+    schema_f = stats / f"UserGameStatsSchema_{appid}.bin"
+    if not schema_f.exists():
+        return None
+    try:
+        schema, _ = parse_binary_kv(schema_f.read_bytes())
+        user_stats = {}
+        if user:
+            uf = stats / f"UserGameStats_{user.account_id}_{appid}.bin"
+            if uf.exists():
+                user_stats = parse_binary_kv(uf.read_bytes())[0].get("cache", {})
+    except (OSError, ValueError, IndexError):
+        return None
+    root = schema.get(str(appid)) or next(iter(schema.values()), {})
+    out: list[Achievement] = []
+    for sid, st in (root.get("stats") or {}).items():
+        if not isinstance(st, dict) or not isinstance(st.get("bits"), dict):
+            continue
+        u = user_stats.get(sid, {}) if isinstance(user_stats, dict) else {}
+        mask = u.get("data", 0) if isinstance(u, dict) else 0
+        times = u.get("AchievementTimes", {}) if isinstance(u, dict) else {}
+        for bit, a in st["bits"].items():
+            if not isinstance(a, dict) or not str(bit).isdigit():
+                continue
+            disp = a.get("display", {})
+            b = int(bit)
+            unlocked = bool((mask >> b) & 1)
+            out.append(Achievement(
+                a.get("name", ""), _loc(disp.get("name"), lang), _loc(disp.get("desc"), lang), unlocked,
+                int(times.get(bit, 0) or 0) if unlocked else 0, bool(_int(disp.get("hidden"))),
+                ICON_URL.format(appid=appid, file=disp["icon"]) if disp.get("icon") else "",
+                ICON_URL.format(appid=appid, file=disp["icon_gray"]) if disp.get("icon_gray") else ""))
+    if not out:
+        return None
+    out.sort(key=lambda a: (not a.unlocked, -a.time, a.name.lower()))
+    return out
+
+
+def library_images(steam_root: Path | None, appid: str) -> dict[str, Path]:
+    """Ảnh Steam đã tải sẵn cho thư viện: hero (ảnh nền lớn), logo, header, capsule."""
+    out: dict[str, Path] = {}
+    if not steam_root or not appid:
+        return out
+    cache = steam_root / "appcache" / "librarycache"
+    names = {"hero": ("library_hero.jpg",), "logo": ("logo.png",), "header": ("library_header.jpg", "header.jpg"),
+             "capsule": ("library_capsule.jpg", "library_600x900.jpg")}
+    d = cache / str(appid)
+    if d.is_dir():
+        for key, files in names.items():
+            for f in files:
+                hit = next(iter(d.rglob(f)), None)
+                if hit:
+                    out[key] = hit
+                    break
+    for key, suffix in (("hero", "_library_hero.jpg"), ("logo", "_logo.png"), ("header", "_header.jpg"),
+                        ("capsule", "_library_600x900.jpg")):
+        old = cache / f"{appid}{suffix}"          # bố cục cũ của Steam
+        if key not in out and old.exists():
+            out[key] = old
+    return out
 
 
 def watch_paths(steam_root: Path | None, extra_libs: list[str] | None = None) -> list[Path]:

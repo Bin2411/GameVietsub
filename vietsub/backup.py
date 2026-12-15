@@ -59,9 +59,17 @@ class BackupManager:
     def has_backup(self) -> bool:
         return bool(self.manifest["files"])
 
-    def restore(self, log=print) -> tuple[int, int]:
-        """Trả về (số file đã khôi phục, số file bỏ qua)."""
+    @property
+    def translated_dir(self) -> Path:
+        """Nơi giữ lại các file đã Việt hóa sau khi khôi phục bản gốc (để kiểm tra hoặc áp dụng lại)."""
+        return self.dir / "translated"
+
+    def restore(self, log=print, keep_translation: bool = True) -> tuple[int, int]:
+        """Trả về (số file đã khôi phục, số file bỏ qua).
+        keep_translation: chép bản đã Việt hóa sang translated/<thời điểm>/ trước khi trả file gốc về."""
         ok = skipped = 0
+        snap = self.translated_dir / time.strftime("%Y%m%d-%H%M%S")
+        kept = {}
         for rel, e in list(self.manifest["files"].items()):
             target = self.root / rel
             written = e.get("written_sha", "missing")
@@ -71,6 +79,14 @@ class BackupManager:
                 skipped += 1
                 del self.manifest["files"][rel]
                 continue
+            if keep_translation:
+                if target.exists() and written not in ("missing", None):
+                    dst = snap / "files" / rel
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(target, dst)
+                    kept[rel] = {"exists": True, "sha": written}
+                elif written is None:          # app đã xóa file này khi Việt hóa (vd. .rpyc của Ren'Py)
+                    kept[rel] = {"exists": False}
             if e.get("existed"):
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(self.files_dir / rel, target)
@@ -79,6 +95,34 @@ class BackupManager:
             ok += 1
             del self.manifest["files"][rel]
         self._save()
+        if kept:
+            snap.mkdir(parents=True, exist_ok=True)
+            (snap / "manifest.json").write_text(json.dumps({"game_root": str(self.root), "time": time.time(),
+                                                            "files": kept}, ensure_ascii=False, indent=1),
+                                                encoding="utf-8")
+            log(f"Đã giữ lại bản Việt hóa ({len(kept)} file) tại {snap} để kiểm tra hoặc áp dụng lại.")
         if not self.manifest["files"]:
             shutil.rmtree(self.files_dir, ignore_errors=True)
         return ok, skipped
+
+    def snapshots(self) -> list[Path]:
+        """Các bản Việt hóa đã giữ lại, mới nhất trước."""
+        d = self.translated_dir
+        return sorted((p for p in d.iterdir() if (p / "manifest.json").exists()), reverse=True) if d.is_dir() else []
+
+    def reapply(self, snap: Path, log=print) -> int:
+        """Ghi lại bản Việt hóa đã giữ (sao lưu bản gốc trước như khi dịch). Trả về số file đã ghi."""
+        m = json.loads((snap / "manifest.json").read_text(encoding="utf-8"))
+        n = 0
+        for rel, e in m.get("files", {}).items():
+            target = self.root / rel
+            self.backup(target)
+            if e.get("exists"):
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(snap / "files" / rel, target)
+            elif target.exists():
+                target.unlink()
+            self.record_written(target)
+            n += 1
+        log(f"Đã áp dụng lại bản Việt hóa ({n} file) từ {snap.name}.")
+        return n

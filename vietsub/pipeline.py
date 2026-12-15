@@ -403,6 +403,37 @@ class Pipeline:
                 self.log(f"⚠ Font {f.name} thiếu {len(r['missing'])} ký tự tiếng Việt (vd. {''.join(r['missing'][:8])}).")
         return problems
 
+    def game_fonts(self, info: EngineInfo):
+        """Các font của game để xem trước chữ tiếng Việt (file rời và font trong .assets của Unity)."""
+        from .fonts import collect_game_fonts
+        data_dir = None
+        if info.engine.startswith("Unity"):
+            data_dir = next((p for p in self.root.glob("*_Data") if p.is_dir()), None)
+        return collect_game_fonts(list(info.fonts), data_dir)
+
+    def apply_font(self, game_fonts, new_font: Path) -> int:
+        """Thay các font của game bằng `new_font` (sao lưu trước, khôi phục được)."""
+        from .formats.unity import replace_embedded_font
+        n = 0
+        files = [f.path for f in game_fonts if f.kind == "file"]
+        if files:
+            n += self.replace_fonts(files, new_font)
+        by_assets: dict[Path, set[str]] = defaultdict(set)
+        for f in game_fonts:
+            if f.kind == "unity":
+                by_assets[f.path].add(f.name)
+        data = new_font.read_bytes()
+        for assets, names in by_assets.items():
+            try:
+                self.backup.backup(assets)
+                k = replace_embedded_font(assets, names, data)
+                self.backup.record_written(assets)
+                n += k
+                self.log(f"Đã thay {k} font trong {assets.name}")
+            except Exception as e:
+                self.log(f"Không thay được font trong {assets.name}: {e}")
+        return n
+
     def replace_fonts(self, fonts: list[Path], new_font: Path) -> int:
         n = 0
         for f in fonts:
@@ -418,3 +449,9 @@ class Pipeline:
         ok, skipped = self.backup.restore(log=self.log)
         self.log(f"Đã khôi phục {ok} file gốc" + (f", bỏ qua {skipped} file đã bị game cập nhật." if skipped else "."))
         return ok, skipped
+
+    def reapply_translation(self) -> int:
+        snaps = self.backup.snapshots()
+        if not snaps:
+            return 0
+        return self.backup.reapply(snaps[0], log=self.log)
