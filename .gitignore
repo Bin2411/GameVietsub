@@ -1,0 +1,28 @@
+# Môi trường và file build
+.venv/
+venv/
+build/
+dist/
+release/
+*.spec
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# File đóng gói tạm
+GameVietsub-src.zip
+GameVietsub-windows.zip
+
+# Dữ liệu người dùng: không bao giờ đưa lên GitHub
+# (app lưu ở %APPDATA%\GameVietsub, các dòng dưới chặn phòng khi bị chép nhầm vào đây)
+config.json
+*.sqlite
+*.sqlite3
+*.db
+backups/
+updates/
+tools/
+glossary/
+*.log
+.env
+*.key

@@ -1,0 +1,35 @@
+# Đẩy một tag dạng v0.2.0 lên GitHub thì workflow này kiểm thử, build và tạo bản phát hành.
+# App của người dùng đọc bản phát hành mới nhất để hiện nút "Cập nhật".
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Cài thư viện
+        run: python -m pip install -r requirements-dev.txt
+      - name: Kiểm thử
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q tests
+      - name: Gắn kho cập nhật và kiểm tra số phiên bản
+        run: python scripts/make_release.py prepare
+      - name: Build bản .exe
+        run: pyinstaller --noconfirm --windowed --name GameVietsub --collect-all UnityPy --collect-data fontTools run_app.py
+      - name: Đóng gói
+        run: python scripts/make_release.py package
+      - name: Tạo bản phát hành
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${{ github.ref_name }}" release/GameVietsub-src.zip release/GameVietsub-windows.zip release/SHA256SUMS.txt --title "GameVietsub ${{ github.ref_name }}" --generate-notes

@@ -1,0 +1,413 @@
+"""Toàn bộ quy trình: quét -> trích chữ -> lọc trùng + bộ nhớ dịch -> ước tính -> dịch -> kiểm tra -> ghi file."""
+from __future__ import annotations
+
+import shutil
+import threading
+from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from . import placeholders
+from .backup import BackupManager
+from .config import Settings
+from .cost import THINKING_OVERHEAD, Budget, Estimate, cost_usd, est_output_tokens, est_tokens
+from .detect import EngineInfo, Target, detect
+from .fonts import check_font_file, replace_font
+from .formats.base import TextUnit, classify
+from .formats.renpy import RenpyHandler
+from .formats.unreal import LocresHandler, find_repak, repak_pack, repak_unpack
+from .paths import data_dir, tools_dir
+from .tm import TranslationMemory
+from .translator import GameContext, Translator, build_request, build_system_prompt
+
+
+@dataclass
+class Item:
+    core: str
+    kind: str
+    context: str
+    protected: str
+    found: list[str]
+    translation: str | None = None
+
+
+@dataclass
+class Plan:
+    info: EngineInfo
+    units: list[TextUnit]
+    items: dict[str, Item]
+    from_tm: int
+    batches: list[tuple[str, list[Item]]]
+    estimate: Estimate
+    system_prompt: str
+
+
+@dataclass
+class RunReport:
+    translated: int = 0
+    failed: int = 0
+    skipped_budget: int = 0
+    files_written: int = 0
+    spent_usd: float = 0.0
+    stopped_by_budget: bool = False
+    cancelled: bool = False
+    font_problems: list[dict] = field(default_factory=list)
+    messages: list[str] = field(default_factory=list)
+
+
+def glossary_path(game_key: str) -> Path:
+    d = data_dir() / "glossary"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / f"{game_key}.txt"
+
+
+def _split_ws(s: str) -> tuple[str, str, str]:
+    core = s.strip()
+    if not core:
+        return "", s, ""
+    i = s.index(core)
+    return s[:i], core, s[i + len(core):]
+
+
+class Pipeline:
+    def __init__(self, name: str, root: Path, key: str, settings: Settings, *, tm: TranslationMemory | None = None,
+                 translator: Translator | None = None, log=print, progress=None, genres: str = "",
+                 description: str = "", backups_base: Path | None = None):
+        self.name, self.root, self.key, self.s = name, Path(root), key, settings
+        self.tm = tm or TranslationMemory()
+        self._translator = translator
+        self.log = log
+        self.progress = progress or (lambda done, total: None)
+        self.genres, self.description = genres, description
+        self.backup = BackupManager(key, self.root, base=backups_base)
+        self._cancel = threading.Event()
+        self.work = data_dir() / "work" / key
+        self._pak_dirs: list[tuple[Path, Path]] = []  # (pak gốc, thư mục giải nén)
+
+    # ------------------------------------------------------------------ tiện ích
+    @property
+    def translator(self) -> Translator:
+        if self._translator is None:
+            self._translator = Translator(self.s, log=self.log)
+        return self._translator
+
+    def cancel(self) -> None:
+        self._cancel.set()
+
+    def glossary(self) -> str:
+        p = glossary_path(self.key)
+        return p.read_text(encoding="utf-8") if p.exists() else ""
+
+    # ------------------------------------------------------------------ 1. quét
+    def scan(self) -> tuple[EngineInfo, list[TextUnit]]:
+        info = detect(self.root)
+        self.log(f"Engine: {info.engine}")
+        for n in info.notes:
+            self.log("• " + n)
+        if info.paks and not info.targets:
+            self._unpack_paks(info)
+        units: list[TextUnit] = []
+        for t in info.targets:
+            try:
+                got = t.handler.extract(t.path)
+            except Exception as e:  # file hỏng hoặc định dạng lạ: bỏ qua, không dừng cả quy trình
+                self.log(f"Không đọc được {t.path.name}: {e}")
+                continue
+            units += got
+        files = len({u.file for u in units})
+        self.log(f"Tìm thấy {len(units)} chuỗi trong {files} file.")
+        for w in info.warnings:
+            self.log("⚠ " + w)
+        return info, units
+
+    def _unpack_paks(self, info: EngineInfo) -> None:
+        repak = find_repak(tools_dir())
+        if not repak:
+            return
+        for pak in info.paks:
+            if pak.name.startswith("zz_GameVietsub"):
+                continue
+            out = self.work / "pak" / pak.stem
+            shutil.rmtree(out, ignore_errors=True)
+            out.mkdir(parents=True, exist_ok=True)
+            if repak_unpack(repak, pak, out):
+                locs = [p for p in out.rglob("*.locres") if "/en/" in p.as_posix().lower() or "\\en\\" in str(p).lower()]
+                locs = locs or list(out.rglob("*.locres"))
+                if locs:
+                    self._pak_dirs.append((pak, out))
+                    info.targets += [Target(p, LocresHandler()) for p in locs]
+                    self.log(f"Đã giải nén {len(locs)} file .locres từ {pak.name}")
+
+    # ------------------------------------------------------------------ 2. lập kế hoạch + ước tính
+    def plan(self, info: EngineInfo, units: list[TextUnit]) -> Plan:
+        items: dict[str, Item] = {}
+        for u in units:
+            _, core, _ = _split_ws(u.source)
+            if not core or core in items:
+                continue
+            kind = u.kind if u.kind in ("short", "long") else classify(core, self.s.short_max_chars)
+            prot, found = placeholders.protect(core)
+            items[core] = Item(core, kind, u.context, prot, found)
+        from_tm = 0
+        for it in items.values():
+            t = self.tm.get(it.core, self.key, it.kind)
+            if t is not None:
+                it.translation = t
+                from_tm += 1
+        todo = [it for it in items.values() if it.translation is None]
+        batches: list[tuple[str, list[Item]]] = []
+        for kind, model in (("short", self.s.model_short), ("long", self.s.model_long)):
+            cur: list[Item] = []
+            chars = 0
+            for it in (x for x in todo if x.kind == kind):
+                if cur and (len(cur) >= self.s.batch_max_items or chars + len(it.protected) > self.s.batch_max_chars):
+                    batches.append((model, cur))
+                    cur, chars = [], 0
+                cur.append(it)
+                chars += len(it.protected)
+            if cur:
+                batches.append((model, cur))
+        ctx = GameContext(self.name, info.engine, self.genres, self.description, self.glossary())
+        system = build_system_prompt(ctx)
+        est = self._estimate(batches, system)
+        self.log(f"{len(items)} chuỗi khác nhau; {from_tm} chuỗi đã có trong bộ nhớ dịch (miễn phí); "
+                 f"còn {len(todo)} chuỗi cần dịch trong {len(batches)} lô.")
+        return Plan(info, units, items, from_tm, batches, est, system)
+
+    def _batch_estimate(self, model: str, batch: list[Item], sys_tokens: int, first: bool) -> tuple[int, int, float]:
+        body = sum(est_tokens(it.protected) + est_tokens(it.context) + 15 for it in batch) + 20
+        out = sum(est_output_tokens(it.protected) for it in batch)
+        out = int(out * (1 + THINKING_OVERHEAD.get(model, 0.25)))
+        usd = cost_usd(model, body, out, cache_write=sys_tokens if first else 0,
+                       cache_read=0 if first else sys_tokens, batch=self.s.batch_api)
+        return body + sys_tokens, out, usd
+
+    def _estimate(self, batches, system: str) -> Estimate:
+        sys_tokens = est_tokens(system) + 60
+        seen_models: set[str] = set()
+        tin = tout = 0
+        usd = 0.0
+        by_model: dict[str, float] = defaultdict(float)
+        n = chars = 0
+        for model, b in batches:
+            i, o, c = self._batch_estimate(model, b, sys_tokens, model not in seen_models)
+            seen_models.add(model)
+            tin, tout, usd = tin + i, tout + o, usd + c
+            by_model[model] += c
+            n += len(b)
+            chars += sum(len(it.core) for it in b)
+        return Estimate(n, chars, tin, tout, round(usd, 4), dict(by_model))
+
+    # ------------------------------------------------------------------ 3. dịch
+    def _accept(self, it: Item, raw: str | None, model: str) -> bool:
+        if raw is None:
+            return False
+        restored = placeholders.restore(raw, it.found)
+        if restored is None or not restored.strip():
+            return False
+        it.translation = restored
+        self.tm.put(it.core, restored, self.key, it.kind, model)
+        return True
+
+    def translate(self, plan: Plan, workers: int = 4) -> RunReport:
+        rep = RunReport()
+        budget = Budget(self.s.budget_usd)
+        if self.s.batch_api:
+            self._translate_batch_api(plan, budget, rep)
+        else:
+            self._translate_realtime(plan, budget, rep, workers)
+        rep.spent_usd = round(budget.spent, 4)
+        rep.failed = sum(1 for it in plan.items.values() if it.translation is None) - rep.skipped_budget
+        return rep
+
+    def _translate_realtime(self, plan: Plan, budget: Budget, rep: RunReport, workers: int) -> None:
+        sys_tokens = est_tokens(plan.system_prompt) + 60
+        queue = list(plan.batches)
+        total = sum(len(b) for _, b in queue)
+        done = 0
+        retry: list[Item] = []
+        seen_models: set[str] = set()
+
+        def job(model, batch):
+            items = [{"id": str(i), "text": it.protected, **({"note": it.context} if it.context else {})}
+                     for i, it in enumerate(batch)]
+            return self.translator.translate(model, plan.system_prompt, items)
+
+        with ThreadPoolExecutor(max_workers=workers) as ex:
+            inflight = {}
+            while queue or inflight:
+                while queue and len(inflight) < workers and not self._cancel.is_set() and not rep.stopped_by_budget:
+                    model, batch = queue[0]
+                    _, _, est = self._batch_estimate(model, batch, sys_tokens, model not in seen_models)
+                    est *= 1.3  # biên an toàn
+                    if not budget.try_reserve(est):
+                        rep.stopped_by_budget = True
+                        break
+                    queue.pop(0)
+                    seen_models.add(model)
+                    inflight[ex.submit(job, model, batch)] = (model, batch, est)
+                if not inflight:
+                    break
+                finished, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for fut in finished:
+                    model, batch, est = inflight.pop(fut)
+                    try:
+                        res = fut.result()
+                    except Exception as e:
+                        budget.settle(est, 0.0)
+                        self.log(f"Lỗi khi gọi API: {e}")
+                        if "authentication" in str(e).lower() or "api_key" in str(e).lower():
+                            self._cancel.set()
+                        retry += batch
+                        continue
+                    budget.settle(est, res.usd)
+                    if res.stop_reason == "max_tokens" and len(batch) > 1:
+                        half = len(batch) // 2
+                        queue[:0] = [(model, batch[:half]), (model, batch[half:])]
+                        continue
+                    if res.stop_reason == "refusal":
+                        self.log(f"Model từ chối một lô {len(batch)} chuỗi; giữ nguyên bản gốc cho các chuỗi đó.")
+                    for i, it in enumerate(batch):
+                        if self._accept(it, res.translations.get(str(i)), res.model):
+                            rep.translated += 1
+                        elif res.stop_reason != "refusal":
+                            retry.append(it)
+                    done += len(batch)
+                    self.progress(done, total)
+                    self.log(f"Đã dịch {done}/{total} chuỗi - chi phí ${budget.spent:.4f} / ${budget.limit:.2f}")
+        rep.skipped_budget = sum(len(b) for _, b in queue)
+        if self._cancel.is_set():
+            rep.cancelled = True
+            return
+        # Thử lại một lần các chuỗi lỗi (sai ký hiệu bảo vệ, thiếu id...) theo lô nhỏ bằng model dịch thoại.
+        if retry and not rep.stopped_by_budget:
+            self.log(f"Thử lại {len(retry)} chuỗi bị lỗi...")
+            model = self.s.model_long
+            for k in range(0, len(retry), 10):
+                batch = retry[k:k + 10]
+                _, _, est = self._batch_estimate(model, batch, sys_tokens, False)
+                if not budget.try_reserve(est * 1.3):
+                    rep.stopped_by_budget = True
+                    break
+                try:
+                    res = job(model, batch)
+                except Exception as e:
+                    budget.settle(est * 1.3, 0.0)
+                    self.log(f"Lỗi khi thử lại: {e}")
+                    continue
+                budget.settle(est * 1.3, res.usd)
+                for i, it in enumerate(batch):
+                    if self._accept(it, res.translations.get(str(i)), res.model):
+                        rep.translated += 1
+        if rep.stopped_by_budget:
+            self.log("Đã dừng vì chạm trần chi phí. Phần đã dịch được lưu lại; chạy tiếp sẽ không trả tiền lại.")
+
+    def _translate_batch_api(self, plan: Plan, budget: Budget, rep: RunReport) -> None:
+        sys_tokens = est_tokens(plan.system_prompt) + 60
+        reqs, models, chosen = [], {}, {}
+        first = set()
+        for n, (model, batch) in enumerate(plan.batches):
+            _, _, est = self._batch_estimate(model, batch, sys_tokens, model not in first)
+            if not budget.try_reserve(est * 1.3):
+                rep.stopped_by_budget = True
+                rep.skipped_budget += len(batch)
+                continue
+            first.add(model)
+            cid = f"b{n}"
+            items = [{"id": str(i), "text": it.protected, **({"note": it.context} if it.context else {})}
+                     for i, it in enumerate(batch)]
+            reqs.append((cid, build_request(model, plan.system_prompt, items, self.s.effort_long)))
+            models[cid], chosen[cid] = model, batch
+        if not reqs:
+            return
+        bid = self.translator.submit_batch(reqs)
+        self.log(f"Đã gửi {len(reqs)} lô theo chế độ tiết kiệm (Batch API). Có thể mất tới 24 giờ...")
+        self.translator.wait_batch(bid, progress=self.progress, cancelled=self._cancel.is_set)
+        budget.reserved = 0.0
+        for cid, res in self.translator.batch_results(bid, models):
+            budget.spent += res.usd
+            for i, it in enumerate(chosen[cid]):
+                if self._accept(it, res.translations.get(str(i)), res.model):
+                    rep.translated += 1
+        self.log(f"Batch xong: chi phí thực ${budget.spent:.4f}")
+
+    # ------------------------------------------------------------------ 4. ghi file
+    def apply(self, plan: Plan, rep: RunReport | None = None) -> RunReport:
+        rep = rep or RunReport()
+        mapping: dict[str, str] = {}
+        for u in plan.units:
+            lead, core, trail = _split_ws(u.source)
+            it = plan.items.get(core)
+            if it and it.translation:
+                t = it.translation
+                if self.s.strip_diacritics:
+                    t = placeholders.strip_vietnamese_diacritics(t)
+                mapping[u.source] = lead + t + trail
+        by_file: dict[Path, list[TextUnit]] = defaultdict(list)
+        for u in plan.units:
+            by_file[u.file].append(u)
+        handlers = {t.path: t.handler for t in plan.info.targets}
+        in_pak = {d for _, d in self._pak_dirs}
+        for path, units in by_file.items():
+            if not any(u.source in mapping for u in units):
+                continue
+            handler = handlers[path]
+            is_work = any(d in path.parents for d in in_pak)
+            try:
+                if not is_work:
+                    self.backup.backup(path)
+                if handler.write(path, units, mapping):
+                    rep.files_written += 1
+                    if not is_work:
+                        self.backup.record_written(path)
+                    if isinstance(handler, RenpyHandler):
+                        for extra in handler.files_to_delete_after_write(path):
+                            self.backup.backup(extra)
+                            extra.unlink()
+                            self.backup.record_written(extra)
+            except Exception as e:
+                self.log(f"Không ghi được {path.name}: {e}")
+        self._repack(rep)
+        rep.font_problems = self.check_fonts(plan.info)
+        self.log(f"Đã ghi {rep.files_written} file. Bản gốc được sao lưu tại {self.backup.dir}")
+        return rep
+
+    def _repack(self, rep: RunReport) -> None:
+        repak = find_repak(tools_dir())
+        for pak, out in self._pak_dirs:
+            mod = pak.parent / f"zz_GameVietsub_{pak.stem}_P.pak"
+            self.backup.backup(mod)
+            if repak and repak_pack(repak, out, mod):
+                self.backup.record_written(mod)
+                self.log(f"Đã tạo gói {mod.name} (game đọc gói _P sau cùng nên bản dịch được ưu tiên).")
+            else:
+                self.log(f"Không đóng gói lại được {pak.name}.")
+
+    # ------------------------------------------------------------------ font
+    def check_fonts(self, info: EngineInfo) -> list[dict]:
+        problems = []
+        for f in info.fonts:
+            r = check_font_file(f)
+            if r["missing"] is None:
+                continue
+            if r["missing"]:
+                problems.append(r)
+                self.log(f"⚠ Font {f.name} thiếu {len(r['missing'])} ký tự tiếng Việt (vd. {''.join(r['missing'][:8])}).")
+        return problems
+
+    def replace_fonts(self, fonts: list[Path], new_font: Path) -> int:
+        n = 0
+        for f in fonts:
+            self.backup.backup(f)
+            replace_font(f, new_font)
+            self.backup.record_written(f)
+            n += 1
+            self.log(f"Đã thay font {f.name}")
+        return n
+
+    # ------------------------------------------------------------------ khôi phục
+    def restore(self) -> tuple[int, int]:
+        ok, skipped = self.backup.restore(log=self.log)
+        self.log(f"Đã khôi phục {ok} file gốc" + (f", bỏ qua {skipped} file đã bị game cập nhật." if skipped else "."))
+        return ok, skipped
