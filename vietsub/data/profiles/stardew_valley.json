@@ -1,0 +1,21 @@
+{
+  "id": "stardew_valley",
+  "name": "Stardew Valley",
+  "match": {"all": ["Content/Strings"], "any": ["Stardew Valley.dll", "Stardew Valley.exe", "StardewValley.exe"]},
+  "writer": "smapi_content_patcher",
+  "why": "Có hệ mod SMAPI + Content Patcher: ghi gói mod thay vì sửa .xnb; Data/* là bản ghi nhiều cột trộn tên nội bộ nên cần khai báo cột.",
+  "xnb": {
+    "dirs": ["Strings", "Characters/Dialogue", "Data"],
+    "skip": "^Data/(ObjectContextTags|AnimationDescriptions|Achievements|TailoringRecipes|CraftingRecipes|CookingRecipes|FarmAnimals|Fish|Locations)$",
+    "data_prefix": "Data/",
+    "whole": ["Data/mail", "Data/ExtraDialogue", "Data/EngagementDialogue", "Data/SecretNotes", "Data/TV/TipChannel"],
+    "fields": {
+      "Data/NPCGiftTastes": [0, 2, 4, 6, 8],
+      "Data/Quests": [1, 2, 3],
+      "Data/hats": [1, 5],
+      "Data/Boots": [1, 6],
+      "Data/TV/CookingChannel": [1]
+    },
+    "scripts": ["Data/Events", "Data/Festivals"]
+  }
+}

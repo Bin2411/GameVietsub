@@ -2,7 +2,11 @@
 
 > **Dành cho AI / người phát triển tiếp theo.** Đọc hết tài liệu này trước khi sửa bất cứ phần nào liên quan tới
 > quét, dịch hay ghi bản dịch vào game. Mọi bước phải tuân theo **Mục 1 – Quy tắc bắt buộc**. Khi thêm hỗ trợ cho
-> một loại game mới, làm đúng **Mục 7 – Quy trình thêm định dạng mới** và **Mục 9 – Các mức kiểm chứng**.
+> một loại game mới, làm đúng **Mục 8 – Quy trình thêm định dạng mới** và **Mục 10 – Các mức kiểm chứng**.
+>
+> **Nguyên tắc số một: làm theo engine và định dạng, không làm theo từng game.** Kho game của người dùng có hàng
+> chục nghìn tựa; app chỉ mở rộng được nếu mỗi bộ đọc/ghi chạy cho **mọi game cùng engine/định dạng**. Code không được
+> rẽ nhánh theo tên game. Phần riêng của một game (nếu thật sự cần) là **hồ sơ dữ liệu** – xem **Mục 2**.
 >
 > Cập nhật lần cuối: 12/2026. Khi thay đổi quy trình, cập nhật luôn tài liệu này (sơ đồ + bảng trạng thái).
 
@@ -11,17 +15,18 @@
 ## Mục lục
 
 1. [Quy tắc bắt buộc](#1-quy-tắc-bắt-buộc)
-2. [Sơ đồ tổng thể](#2-sơ-đồ-tổng-thể)
-3. [Bản đồ mã nguồn](#3-bản-đồ-mã-nguồn)
-4. [Bước 1 – Nhận diện engine](#4-bước-1--nhận-diện-engine)
-5. [Bước 2 – Trích chữ](#5-bước-2--trích-chữ)
-6. [Bước 3 → 6 – Lập kế hoạch, ước tính, dịch, ghi](#6-bước-3--6--lập-kế-hoạch-ước-tính-dịch-ghi)
-7. [Quy trình thêm định dạng mới](#7-quy-trình-thêm-định-dạng-mới)
-8. [Font tiếng Việt](#8-font-tiếng-việt)
-9. [Các mức kiểm chứng](#9-các-mức-kiểm-chứng)
-10. [Bảng trạng thái theo engine](#10-bảng-trạng-thái-theo-engine)
-11. [Việc còn lại](#11-việc-còn-lại)
-12. [Lệnh hay dùng](#12-lệnh-hay-dùng)
+2. [Mô hình chung: engine → định dạng → cách ghi; hồ sơ game là ngoại lệ](#2-mô-hình-chung-engine--định-dạng--cách-ghi-hồ-sơ-game-là-ngoại-lệ)
+3. [Sơ đồ tổng thể](#3-sơ-đồ-tổng-thể)
+4. [Bản đồ mã nguồn](#4-bản-đồ-mã-nguồn)
+5. [Bước 1 – Nhận diện engine](#5-bước-1--nhận-diện-engine)
+6. [Bước 2 – Trích chữ](#6-bước-2--trích-chữ)
+7. [Bước 3 → 6 – Lập kế hoạch, ước tính, dịch, ghi](#7-bước-3--6--lập-kế-hoạch-ước-tính-dịch-ghi)
+8. [Quy trình thêm định dạng mới](#8-quy-trình-thêm-định-dạng-mới)
+9. [Font tiếng Việt](#9-font-tiếng-việt)
+10. [Các mức kiểm chứng](#10-các-mức-kiểm-chứng)
+11. [Bảng trạng thái theo engine](#11-bảng-trạng-thái-theo-engine)
+12. [Việc còn lại](#12-việc-còn-lại)
+13. [Lệnh hay dùng](#13-lệnh-hay-dùng)
 
 ---
 
@@ -38,13 +43,110 @@
 | 7 | **Game có chống gian lận** (EasyAntiCheat, BattlEye): cảnh báo, chỉ dùng cho chơi đơn. Chế độ runtime chỉ cho game offline. | Tránh bị khóa tài khoản. |
 | 8 | **Test không gọi mạng**, không cần game thật (test dùng game thật phải `skipif` khi máy không có game). | CI/máy khác vẫn chạy được. |
 | 9 | **Không chạy file .exe tải về**, chỉ phân tích tĩnh. Tải gì cũng phải hỏi người dùng trước. | An toàn máy người dùng. |
-| 10 | **Không giả kết quả.** Chưa thử trong game thì nói "chưa kiểm chứng trong game"; nêu rõ mức kiểm chứng (Mục 9). | Người dùng quyết định dựa trên báo cáo. |
+| 10 | **Không giả kết quả.** Chưa thử trong game thì nói "chưa kiểm chứng trong game"; nêu rõ mức kiểm chứng (Mục 10). | Người dùng quyết định dựa trên báo cáo. |
 | 11 | Commit bằng danh tính trong repo (Bin2411 / email noreply). **Chỉ push khi người dùng nói "Đẩy lên GitHub".** | Quy ước của dự án. |
 | 12 | Trả lời người dùng bằng **tiếng Việt**. | Người dùng là người Việt. |
+| 13 | **Không viết code theo tên game.** Bộ đọc/ghi phải chạy cho mọi game cùng engine/định dạng; nhận file chứa chữ theo cấu trúc (header, type reader, schema), không theo tên file. Khác biệt riêng của một game → hồ sơ JSON (Mục 2.4), có ghi lý do. | Hàng chục nghìn game: không thể viết bộ dịch cho từng game. |
 
 ---
 
-## 2. Sơ đồ tổng thể
+## 2. Mô hình chung: engine → định dạng → cách ghi; hồ sơ game là ngoại lệ
+
+App không có "bộ dịch Stardew" hay "bộ dịch Terraria". App có **bộ xử lý theo engine và định dạng file**, chạy cho mọi
+game dùng engine/định dạng đó. Một game cụ thể chỉ đi khác khi có **hồ sơ** (file JSON), và hồ sơ chỉ chứa dữ liệu.
+
+### 2.1 Năm lớp xử lý
+
+```mermaid
+flowchart LR
+    G["Thư mục game bất kỳ"] --> L1["Lớp 1 – Engine<br/>nhận theo dấu hiệu chung<br/>(UnityPlayer.dll, .pak, Content/*.xnb,<br/>.pck, www/data/System.json...)"]
+    L1 --> L2["Lớp 2 – Vỏ chứa<br/>giải nén / giải mã gói<br/>(.pak, .utoc/.ucas, .assets, bundle,<br/>.pck, .xnb LZX/LZ4, zip, tài nguyên .NET)"]
+    L2 --> L3["Lớp 3 – Định dạng chữ<br/>nhận theo cấu trúc, không theo tên<br/>(locres, I2, TextAsset, từ điển XNB,<br/>JSON/CSV/PO, w3strings...)"]
+    L3 --> L4["Lớp 4 – Bộ chọn chữ<br/>đoán câu nào là lời hiển thị<br/>(lọc mã, tên nội bộ, lệnh kịch bản)"]
+    L4 --> L5["Lớp 5 – Bộ ghi<br/>chọn theo hệ mod có sẵn,<br/>mặc định sửa tại chỗ + sao lưu"]
+    L5 --> F["+ Font tiếng Việt<br/>theo loại font, không theo game"]
+    P[("Hồ sơ game<br/>vietsub/data/profiles/*.json<br/>(ngoại lệ)")] -. "ghi đè lớp 4 / 5" .-> L4
+    P -.-> L5
+```
+
+| Lớp | Câu hỏi | Ví dụ chung cho cả họ engine |
+|---|---|---|
+| 1. Engine | Game làm bằng gì? | `detect.py`: `Content/**/*.xnb` → mọi game XNA/MonoGame/FNA |
+| 2. Vỏ chứa | Chữ nằm trong gói nào, nén/mã hóa gì? | `xnb_body()` giải LZX và LZ4 cho mọi file `.xnb` |
+| 3. Định dạng chữ | File nào chứa chữ? | `main_reader()` đọc type reader trong header: `DictionaryReader<string,string>` là file chữ, bất kể tên |
+| 4. Bộ chọn chữ | Phần nào là lời hiển thị? | `XnbRules` tự đoán: câu văn, cột lời văn, lời trong ngoặc kép |
+| 5. Bộ ghi | Ghi bản dịch vào đâu để game đọc? | Mặc định: sửa `.xnb` tại chỗ (sao lưu). Có SMAPI → gói Content Patcher |
+| Font | Font có đủ dấu không? | `find_fonts()` tìm mọi SpriteFont theo type reader; `patch_fonts_inplace()` thêm dấu |
+
+### 2.2 Chọn bộ ghi – theo hệ mod, không theo game
+
+```mermaid
+flowchart TD
+    A{"Engine/game có cơ chế nạp<br/>bản dịch hoặc mod chính thức?"} -- "có" --> M["Ghi gói mod / gói ngôn ngữ<br/>(UE: zz_*_P.pak, Witcher: mods/,<br/>Klei: mods/, SMAPI: Content Patcher,<br/>ReLogic: Resource Pack)"]
+    A -- "không" --> B{"Định dạng ghi lại được<br/>(đã có bộ ghi khứ hồi)?"}
+    B -- "có" --> C["Sửa file tại chỗ<br/>sao lưu trước, khôi phục được"]
+    B -- "không" --> D{"Unity, chơi offline?"}
+    D -- "có" --> R["Chế độ runtime<br/>BepInEx + XUnity"]
+    D -- "không" --> X["Chỉ quét (đọc được),<br/>báo chưa ghi được"]
+```
+
+Bộ ghi theo hệ mod (SMAPI, ReLogic Resource Pack, UE `_P.pak`, mods/ của Witcher/Klei) phục vụ **mọi game của hệ đó**.
+Hồ sơ game chỉ cần nói "game này dùng hệ mod nào" (`"writer": ...`).
+
+### 2.3 Bộ chọn chữ chung cho dữ liệu dạng chuỗi (đã có cho XNB, dùng lại cho định dạng khác)
+
+Áp dụng cho mỗi tài nguyên (một file từ điển/bảng), quyết định **một lần cho cả tài nguyên** (`XnbRules.shape`,
+`_analyze`), rồi áp cho từng giá trị (`XnbRules.pieces`):
+
+```mermaid
+flowchart TD
+    T["Tài nguyên (khóa → giá trị)"] --> S{"≥ 50% giá trị có cùng ký tự ngăn<br/>( / ^ | ) và số cột đều (≥ 3 cột,<br/>≥ 60% dòng cùng số cột)?"}
+    S -- "không" --> TX["Kiểu 'text': mỗi giá trị là câu / nhãn"]
+    S -- "có" --> FD["Kiểu 'fields': bản ghi nhiều cột<br/>cột là lời văn nếu ≥ 50% ô là lời văn"]
+    TX --> V1{"Giá trị là?"}
+    V1 -- "câu / nhãn tiếng Anh" --> W["Dịch cả giá trị"]
+    V1 -- "dòng lệnh (tên lệnh camelCase,<br/>đối số số/true/false, mã có _ )" --> K["Bỏ qua"]
+    V1 -- "có '/' hoặc lời trong ngoặc kép" --> Q["Chỉ dịch trường là lời văn<br/>và lời trong ngoặc kép"]
+    FD --> V2["Dịch ô thuộc cột lời văn;<br/>ô có ngoặc kép: chỉ phần trong ngoặc;<br/>cột tên/mã/cờ: giữ nguyên"]
+```
+
+- **Lời văn** (`_prose`): ≥ 3 từ, hoặc 2 từ có dấu kết câu; ≥ 70% token là chữ (không tính mã `{0}`, `$h`, `#$b#`, `@`);
+  là tiếng Anh; không có tên lệnh camelCase, không có định danh chứa `_`, không có đối số số/`true`/`false` khi không có
+  dấu kết câu.
+- **Tên riêng ngắn** (tên đồ vật, nhân vật) mặc định **không dịch** ở dữ liệu dạng cột – an toàn hơn vì cột tên thường
+  trùng tên nội bộ mà game dùng làm khóa liên kết. Muốn dịch thì khai báo cột trong hồ sơ.
+- Khi ghi, ký tự ngăn cột trong bản dịch được thay bằng `-`, ngoặc kép bằng `'`, để không vỡ bản ghi/kịch bản.
+- Đo trên Stardew: bộ đoán chung lấy được **13.667** câu (≈ 94% so với hồ sơ thủ công 14.555), không lẫn dòng lệnh;
+  phần thiếu chủ yếu là tên đồ vật.
+
+### 2.4 Hồ sơ game (`vietsub/data/profiles/*.json`, đọc bởi `vietsub/profiles.py`)
+
+Chỉ thêm hồ sơ khi **một trong hai** điều đúng:
+1. Game có hệ mod nên ghi kiểu khác cách mặc định (`writer`).
+2. Bộ chọn chữ chung cho kết quả sai với game đó, đã kiểm chứng (khai báo thư mục, tài nguyên bỏ qua, cột được dịch).
+
+```json
+{
+  "id": "stardew_valley",
+  "name": "Stardew Valley",
+  "match": {"all": ["Content/Strings"], "any": ["Stardew Valley.dll", "Stardew Valley.exe"]},
+  "writer": "smapi_content_patcher",
+  "why": "Có SMAPI + Content Patcher; Data/* trộn tên nội bộ nên khai báo cột.",
+  "xnb": {"dirs": ["Strings", "Characters/Dialogue", "Data"], "data_prefix": "Data/",
+          "fields": {"Data/Quests": [1, 2, 3]}, "scripts": ["Data/Events", "Data/Festivals"]}
+}
+```
+
+Quy định:
+- `why` bắt buộc – để người sau biết khi nào có thể xóa hồ sơ (khi cách chung đã đủ tốt).
+- Hồ sơ **không chứa code**, không được là lý do để thêm `if game == ...` vào code.
+- Mỗi `writer` mới phải là bộ ghi theo **hệ mod** dùng lại được, không phải bộ ghi cho riêng một game.
+- Test `tests/test_xna_generic.py::test_every_profile_file_is_valid` kiểm tra mọi hồ sơ.
+- Hồ sơ hiện có: `stardew_valley` (SMAPI), `terraria` (ReLogic Resource Pack – chữ nằm trong exe).
+
+---
+
+## 3. Sơ đồ tổng thể
 
 ```mermaid
 flowchart TD
@@ -113,7 +215,7 @@ classDiagram
 
 ---
 
-## 3. Bản đồ mã nguồn
+## 4. Bản đồ mã nguồn
 
 | Nhóm | File | Vai trò |
 |------|------|---------|
@@ -140,14 +242,15 @@ classDiagram
 | | `formats/w3strings.py` | The Witcher 3 |
 | | `formats/klei.py` | Don't Starve Together |
 | | `formats/dotnet_res.py` | Terraria (JSON nhúng trong .exe) |
-| | `formats/xnb.py`, `lzx.py` | Stardew Valley (`.xnb` nén LZX) → gói Content Patcher |
-| | `formats/spritefont.py`, `vifont.py`, `xna_fonts.py` | Font ảnh XNA: đọc/ghi, ghép dấu tiếng Việt |
+| | `formats/xnb.py`, `lzx.py` | Mọi game XNA/MonoGame/FNA: đọc/ghi từ điển chuỗi `.xnb` (LZX, LZ4), bộ chọn chữ chung `XnbRules`; bộ ghi mặc định `XnbHandler` (tại chỗ) và bộ ghi SMAPI `XnbContentPatcherHandler` |
+| | `formats/spritefont.py`, `vifont.py`, `xna_fonts.py` | Font ảnh XNA: đọc/ghi, ghép dấu tiếng Việt; `find_fonts` / `patch_fonts_inplace` cho mọi game |
+| Hồ sơ | `vietsub/profiles.py`, `vietsub/data/profiles/*.json` | Ngoại lệ theo game (dữ liệu, không phải code) – Mục 2.4 |
 | Giao diện | `gui/app.py` … | PySide6 |
 | Test | `tests/` | pytest, không gọi mạng |
 
 ---
 
-## 4. Bước 1 – Nhận diện engine
+## 5. Bước 1 – Nhận diện engine
 
 `detect._detect()` kiểm tra **theo đúng thứ tự dưới đây**; nhánh đầu tiên khớp sẽ trả kết quả. Khi thêm engine mới,
 đặt nhánh **trước** "Các engine chưa hỗ trợ" và **sau** các nhánh có dấu hiệu chắc chắn hơn.
@@ -174,10 +277,11 @@ flowchart TD
     R9 -- "có" --> E9["REDengine 3"]
     R9 -- "không" --> R10{"DST?<br/>data/databundles/scripts.zip"}
     R10 -- "có" --> E10["Klei"]
-    R10 -- "không" --> R11{"Stardew?<br/>xnb.is_stardew(root)"}
-    R11 -- "có" --> E11["MonoGame Stardew"]
-    R11 -- "không" --> R12{"có Terraria.exe?"}
-    R12 -- "có" --> E12["XNA Terraria"]
+    R10 -- "không" --> R11{"Hồ sơ game khớp?<br/>profiles.match(root)"}
+    R11 -- "writer = ReLogic" --> E12["XNA/FNA: Resource Pack"]
+    R11 -- "không / khác" --> R12{"XNA/MonoGame/FNA?<br/>Content/**/*.xnb"}
+    R12 -- "có + writer SMAPI" --> E11["Gói Content Patcher"]
+    R12 -- "có" --> E11b["Chung: sửa .xnb tại chỗ<br/>+ thêm dấu vào font"]
     R12 -- "không" --> R13{"data.win / .xp3?"}
     R13 -- "có" --> E13["GameMaker / Kirikiri: chưa hỗ trợ"]
     R13 -- "không" --> E14["Không rõ engine:<br/>tìm file chữ rời"]
@@ -187,7 +291,7 @@ Sau `_detect`, `detect()` thêm cảnh báo nếu có thư mục `EasyAntiCheat`
 
 ---
 
-## 5. Bước 2 – Trích chữ
+## 6. Bước 2 – Trích chữ
 
 - `extract_all(targets)` gọi `handler.extract(target.path)` cho từng đích; đích lỗi được bỏ qua kèm log, **không dừng
   cả quy trình**.
@@ -215,9 +319,9 @@ flowchart LR
 
 ---
 
-## 6. Bước 3 → 6 – Lập kế hoạch, ước tính, dịch, ghi
+## 7. Bước 3 → 6 – Lập kế hoạch, ước tính, dịch, ghi
 
-### 6.1 Lập kế hoạch (`Pipeline.plan`) – thứ tự lấy bản dịch, rẻ nhất trước
+### 7.1 Lập kế hoạch (`Pipeline.plan`) – thứ tự lấy bản dịch, rẻ nhất trước
 
 ```mermaid
 flowchart LR
@@ -240,7 +344,7 @@ Prompt hệ thống (`translator.build_system_prompt`) gồm: tên game, engine,
 riêng, thuật ngữ bản chính thức và bảng thuật ngữ của người dùng. **Giữ prompt cố định trong một lần chạy** để prompt
 caching có tác dụng.
 
-### 6.2 Ước tính → xin phép → dịch
+### 7.2 Ước tính → xin phép → dịch
 
 ```mermaid
 sequenceDiagram
@@ -266,13 +370,15 @@ sequenceDiagram
     P-->>U: Báo cáo: đã dịch, lỗi, bỏ qua vì hết ngân sách, chi phí
 ```
 
-### 6.3 Ghi (`Pipeline.apply`)
+### 7.3 Ghi (`Pipeline.apply`)
 
 1. Dựng `mapping: nguồn -> bản dịch` (thêm lại khoảng trắng đầu/cuối; tùy chọn bỏ dấu `strip_diacritics`).
 2. Gom `TextUnit` theo file đích; với mỗi file có chuỗi được dịch: `backup.backup(path)` → `handler.write(path,
    units, mapping)` → `backup.record_written(path)`.
-3. Đóng gói lại `.pak` nếu đã giải nén bằng repak.
-4. Kiểm tra font (`check_fonts`) và báo chữ thiếu dấu.
+3. Bước hoàn tất của bộ ghi: handler nào có `finalize(backup, log)` được gọi **một lần** (vd. `XnbHandler` thêm dấu vào
+   mọi font của game, có sao lưu). Một đối tượng handler dùng chung cho mọi đích của game để bước này chạy một lần.
+4. Đóng gói lại `.pak` nếu đã giải nén bằng repak.
+5. Kiểm tra font (`check_fonts`) và báo chữ thiếu dấu.
 
 **Hợp đồng `handler.write(path, units, translations)`**
 
@@ -284,31 +390,37 @@ sequenceDiagram
 
 ---
 
-## 7. Quy trình thêm định dạng mới
+## 8. Quy trình thêm định dạng mới
 
 Làm tuần tự; không bỏ bước. Mỗi bước có tiêu chí "xong".
 
 ```mermaid
 flowchart TD
-    A["1. Khảo sát chỉ đọc<br/>tìm file chữ: tên, cỡ, header, nén, mã hóa"] --> B["2. Tham khảo mod cộng đồng<br/>(nếu có) để biết cách game nhận bản dịch"]
+    A0["0. Xác định HỌ engine/định dạng<br/>(không phải tên game); tìm ≥ 2 game cùng họ"] --> A
+    A["1. Khảo sát chỉ đọc<br/>tìm file chữ: cấu trúc, header, nén, mã hóa"] --> B["2. Tham khảo mod cộng đồng<br/>(nếu có) để biết cách game nhận bản dịch"]
     B --> C["3. Viết bộ đọc trong vietsub/formats/<br/>đọc + ghi khứ hồi giống hệt"]
-    C --> D["4. Viết Handler<br/>extract(): TextUnit + key ổn định<br/>write(): theo hợp đồng Mục 6.3"]
+    C --> C2["3b. Nhận file chữ theo cấu trúc<br/>(header / type / schema), không theo tên"]
+    C2 --> D["4. Viết Handler<br/>extract(): TextUnit + key ổn định<br/>write(): theo hợp đồng Mục 7.3"]
     D --> E["5. Thêm nhánh vào detect.py<br/>đúng thứ tự, kèm notes/warnings"]
-    E --> F["6. Test tests/test_*.py<br/>dữ liệu dựng giả + skipif cho game thật"]
+    E --> E2["5b. Thử bộ chọn chữ chung trước;<br/>chỉ thêm hồ sơ khi chung sai (Mục 2.4)"]
+    E2 --> F["6. Test tests/test_*.py<br/>dữ liệu dựng giả + skipif cho game thật"]
     F --> G["7. Quét chỉ đọc game thật<br/>đếm câu, xem mẫu ngẫu nhiên, lọc rác"]
     G --> H["8. Ghi thử ra thư mục tạm / bản sao"]
     H --> I["9. Ghi bản dịch giả vào game thật<br/>(khi người dùng cho phép)"]
     I --> J["10. Người dùng mở game xác nhận<br/>chữ hiện + dấu đúng + không lỗi"]
-    J --> K["11. Cập nhật Mục 10 tài liệu này"]
+    J --> K["11. Cập nhật Mục 11 tài liệu này"]
 ```
 
 Tiêu chí từng bước:
 
 | Bước | Xong khi |
 |------|---------|
+| 0 | Ghi rõ họ engine/định dạng. Có ≥ 2 game cùng họ để thử (trên máy người dùng hoặc dữ liệu dựng giả); không có thì ghi "mới thử 1 game". |
 | 1 | Biết chữ tiếng Anh nằm ở file nào, định dạng gì, có nén/mã hóa/CRC không. Ghi ra trong docstring của module. |
 | 3 | Đọc rồi ghi lại file gốc cho ra **nội dung giống hệt** (hoặc chỉ khác thứ tự không ảnh hưởng). |
+| 3b | Không có tên file/tên game cố định trong code đọc chữ. |
 | 4 | Key không đổi giữa hai lần quét; chỉ lấy chữ hiển thị (không lấy tên nội bộ, ID, lệnh). |
+| 5b | So kết quả bộ chọn chung với kiểm tra tay: ≥ 20 mẫu không có lệnh/mã bị lấy nhầm. Ghi số câu chung / hồ sơ. |
 | 6 | `pytest` xanh, test không cần mạng; test dùng game thật có `skipif`. |
 | 7 | Số câu hợp lý; xem ≥ 20 mẫu ngẫu nhiên không có rác (mã, tiếng nước khác, tên nội bộ). |
 | 9 | Dùng bản dịch giả: thêm `"Việt "` vào đầu câu **chỉ khi câu bắt đầu bằng chữ cái** (để không phá lệnh như `$q`, `{0}`). |
@@ -316,17 +428,19 @@ Tiêu chí từng bước:
 
 **Bài học đã gặp** (tránh lặp lại):
 
-- Dữ liệu dạng nhiều trường (Stardew `Data/*`) phải dùng **danh sách cột được phép dịch**; dịch cột tên nội bộ làm
-  game mất liên kết đồ vật.
+- Dữ liệu dạng nhiều trường: dịch nhầm cột tên nội bộ làm game mất liên kết đồ vật. Bộ chọn chung chỉ dịch cột lời
+  văn; cột tên chỉ dịch khi hồ sơ khai báo (Stardew `Data/*`).
+- Ký tự `^` hay `/` có thể là xuống dòng trong thư chứ không phải ngăn cột: chỉ coi là bản ghi khi số cột đều.
+- Lời đã dịch không còn là tiếng Anh nên quét lại sau khi ghi sẽ không thấy nữa – muốn dịch lại phải khôi phục trước.
 - Kịch bản sự kiện: chỉ dịch phần trong ngoặc kép; thay `"` trong bản dịch bằng `'`, thay `/` bằng `-`.
 - Unreal: không sửa asset, thêm vào `Game.locres` (v1) trong gói vá; mã băm nguồn = `zlib.crc32` trên UTF-16 đệm 4 byte.
-- Unity: đọc chuỗi thô chỉ khi nguồn chuẩn quá ít (xem Mục 5).
+- Unity: đọc chuỗi thô chỉ khi nguồn chuẩn quá ít (xem Mục 6).
 - Stardew: game **không đổi thẳng giữa hai ngôn ngữ do mod thêm** – phải chọn English trước.
 - Font Terraria lưu không nén: bỏ trang chỉ chứa chữ Hán (217 MB → 17 MB).
 
 ---
 
-## 8. Font tiếng Việt
+## 9. Font tiếng Việt
 
 ```mermaid
 flowchart TD
@@ -337,9 +451,10 @@ flowchart TD
     B -- "TextMeshPro không có dấu" --> F["Khuyên bật 'bỏ dấu'<br/>hoặc chế độ runtime"]
     D --> D1["Lấy dấu từ é è ã ê ă...<br/>dấu hỏi/trăng/ngã vẽ theo ô điểm ảnh<br/>dấu nặng từ '.', móc ơ/ư từ ''', gạch đ từ '-'"]
     D1 --> D2["Dựng lại chữ có sẵn bị lệch dòng (ơ/ư Terraria)"]
-    D2 --> D3{"Game"}
-    D3 -- "Terraria" --> D4["Thêm trang chữ mới vào 5 font<br/>-> ResourcePacks/GameVietsub/Content/Fonts"]
-    D3 -- "Stardew" --> D5["Vá SpriteFont1/SmallFont/tinyFont<br/>+ BmFont cho SpriteText<br/>+ ngôn ngữ riêng 'TIẾNG VIỆT' (mã gvvi)"]
+    D2 --> D3{"Bộ ghi"}
+    D3 -- "mặc định (mọi game XNA)" --> D6["find_fonts: mọi SpriteFont/DynamicSpriteFont<br/>theo type reader -> patch_fonts_inplace<br/>(sao lưu, ghi đè tại chỗ)"]
+    D3 -- "ReLogic Resource Pack" --> D4["Thêm trang chữ vào mọi font<br/>-> gói Resource Pack, bỏ trang chữ Hán"]
+    D3 -- "SMAPI Content Patcher" --> D5["Vá font hội thoại + BmFont cho SpriteText<br/>+ ngôn ngữ riêng 'TIẾNG VIỆT' (mã gvvi)"]
 ```
 
 Font chỉ dựng lại khi chưa có hoặc khi đổi `FONT_VERSION` trong `xna_fonts.py` (dựng font Terraria mất vài chục giây).
@@ -348,7 +463,7 @@ Luôn xem ảnh xem trước (vẽ câu mẫu "Tiếng Việt: Người ơi, đ�
 
 ---
 
-## 9. Các mức kiểm chứng
+## 10. Các mức kiểm chứng
 
 Báo cáo cho người dùng **phải nói rõ đạt tới mức nào**.
 
@@ -362,40 +477,44 @@ flowchart LR
 
 ---
 
-## 10. Bảng trạng thái theo engine
+## 11. Bảng trạng thái theo engine
 
-Cập nhật bảng này mỗi khi kiểm chứng thêm. "Mức" theo Mục 9. Số câu là số câu khác nhau quét được trên máy người dùng
+Cập nhật bảng này mỗi khi kiểm chứng thêm. "Mức" theo Mục 10. Số câu là số câu khác nhau quét được trên máy người dùng
 (12/2026).
 
-| Engine / game | Nguồn chữ | Cách ghi | Mức |
-|---|---|---|---|
-| **Stardew Valley** (MonoGame) | `.xnb` nén LZX: `Strings/*`, `Characters/Dialogue/*`, `Data/*` (theo cột) – ~14.555 câu | Gói Content Patcher `Mods/[CP] GameVietsub` + font có dấu + ngôn ngữ "TIẾNG VIỆT" | **5** ✅ |
-| **Terraria** (XNA) | JSON nhúng trong `Terraria.exe` – ~17.335 câu | Resource Pack `Documents/My Games/Terraria/ResourcePacks/GameVietsub` + font có dấu | **5** ✅ |
-| The Witcher 3 | `en.w3strings` (bản Remastered UTF-8) – ~85.078 | Mod `mods/modGameVietsub/content/en.w3strings` | 3 |
-| Don't Starve Together | `strings.pot` trong `scripts.zip` – ~72.791 | Mod ngôn ngữ `mods/GameVietsub` | 3 |
-| DAVE THE DIVER (Unity) | Bảng dữ liệu trong bundle Addressables – ~25.508 | Sửa bundle (sao lưu), bỏ bundle có CRC | 3 |
-| Palworld, Lies of P... (Unreal) | `.locres` + FText trong asset – ~13.485 | `Game.locres` v1 trong `zz_GameVietsub_P.pak` | 3 |
-| PUKEY (Unreal IoStore) | Bảng chữ đa ngôn ngữ trong `.ucas` – ~1.256 | **Chưa ghi được** (cần dựng gói IoStore); FText ghi qua `Game.locres` | 2 |
-| Ori (Unity cũ) | Chuỗi thô MonoBehaviour – 555 → 2.754 | Sửa `.assets` (sao lưu) | 3 |
-| Buckshot Roulette (Godot) | `.translation` trong `.pck` gắn vào exe – 185 | Nối bản mới vào cuối `.pck` (sao lưu) | 1 |
-| Unity khác, Ren'Py, RPG Maker, Larian, file rời | Có từ các bản trước | Sửa file (sao lưu) / runtime BepInEx + XUnity | chưa ghi lại |
-| FromSoftware (Sekiro...) | Chỉ khi đã có Mod Engine: dịch nốt phần thiếu | Ghi vào thư mục mod | chưa ghi lại |
-| RE Engine, Northlight (Control), Frostbite (Dead Space), Sony (GoW, TLOU), 4A (Metro), Isaac, Dark Souls Remastered | Định dạng riêng / mã hóa | — | 0 câu |
+Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine hay mới chỉ cho một game. Mục tiêu: mọi dòng là "chung".
 
+| Họ engine / định dạng | Phạm vi | Nguồn chữ | Cách ghi | Game đã thử (mức) |
+|---|---|---|---|---|
+| **XNA / MonoGame / FNA** – `.xnb` | Chung | Từ điển chuỗi `.xnb` (LZX, LZ4), nhận theo type reader; bộ chọn chữ chung | Sửa `.xnb` tại chỗ + thêm dấu vào mọi font; SMAPI → gói Content Patcher | Stardew (5, qua hồ sơ SMAPI); bộ chung: game giả dựng từ file Stardew (3) |
+| **XNA/FNA – JSON nhúng trong exe .NET** | Một game | JSON ngôn ngữ trong tài nguyên .NET | ReLogic Resource Pack + font | Terraria (5). Cần: bộ ghi tài nguyên .NET chung |
+| **REDengine 3** – `.w3strings` | Chung cho họ (mới có 1 game) | `content/**/en.w3strings` | Mod trong `mods/` | Witcher 3 (3) |
+| **Klei** – `strings.pot` | Chung cho họ (mới có 1 game) | `.pot` trong `scripts.zip` | Mod ngôn ngữ `mods/` | DST (3) |
+| **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity | DAVE (3), Ori (3) |
+| **Unreal** – `.locres`, FText | Chung | `.locres` + FText trong asset | `Game.locres` trong `zz_GameVietsub_P.pak` | Palworld, Lies of P (3) |
+| **Unreal UE5 IoStore** | Chung (chỉ đọc) | Bảng chữ trong `.ucas` | **Chưa ghi được** | PUKEY (2) |
+| **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu) | Buckshot Roulette (1) |
+| **Ren'Py, RPG Maker MV/MZ, Larian, file chữ rời** | Chung | Script/JSON/gói | Sửa file (sao lưu) | Chưa ghi lại |
+| **FromSoftware** | Chung (khi có Mod Engine) | `.msgbnd` trong mods | Ghi vào thư mục mod | Sekiro |
+| RE Engine, Northlight, Frostbite, Sony, 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
 ---
 
-## 11. Việc còn lại
+## 12. Việc còn lại
 
-1. **Ghi gói IoStore UE5** (`.utoc/.ucas` + `.pak` rỗng) để PUKEY và các game UE5 tương tự hiện được bản dịch.
-2. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
-3. Font: BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
+1. **Bộ ghi tài nguyên .NET chung**: hiện JSON nhúng trong exe chỉ ghi được cho Terraria (qua Resource Pack). Cần ghi lại
+   tài nguyên nhúng của assembly .NET để mọi game XNA/FNA kiểu này dùng được.
+2. **Bộ chọn chữ chung cho mọi định dạng bảng** (Unity bảng dữ liệu, CSV, JSON): dùng lại quy tắc Mục 2.3 thay cho các
+   bộ lọc riêng lẻ.
+3. **Ghi gói IoStore UE5** (`.utoc/.ucas` + `.pak` rỗng) để PUKEY và các game UE5 tương tự hiện được bản dịch.
+4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
+5. Font: BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
    Terraria hơi xa chữ.
-4. Phần dịch: chuỗi bị game ghép từ nhiều mảnh (ví dụ "Day 19 of Spring") cần dịch theo ngữ cảnh ghép.
-5. Nhóm 0 câu: Dark Souls Remastered (cần khóa giải mã), RE Engine, Isaac, sau đó các engine khó.
+6. Phần dịch: chuỗi bị game ghép từ nhiều mảnh (ví dụ "Day 19 of Spring") cần dịch theo ngữ cảnh ghép.
+7. Nhóm 0 câu: Dark Souls Remastered (cần khóa giải mã), RE Engine, Isaac, sau đó các engine khó.
 
 ---
 
-## 12. Lệnh hay dùng
+## 13. Lệnh hay dùng
 
 ```powershell
 # Chạy toàn bộ test (không gọi mạng)

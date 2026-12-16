@@ -536,6 +536,16 @@ class Pipeline:
                             self.backup.record_written(extra)
             except Exception as e:
                 self.log(f"Không ghi được {path.name}: {e}")
+        done: set[int] = set()
+        for t in plan.info.targets:          # bước hoàn tất của bộ ghi (vd. thêm chữ có dấu vào font của game)
+            h = t.handler
+            if id(h) in done or not hasattr(h, "finalize"):
+                continue
+            done.add(id(h))
+            try:
+                h.finalize(self.backup, self.log)
+            except Exception as e:
+                self.log(f"Không hoàn tất bước sau khi ghi ({h.name}): {e}")
         self._repack(rep)
         rep.font_problems = self.check_fonts(plan.info)
         self.log(f"Đã ghi {rep.files_written} file. Bản gốc được sao lưu tại {self.backup.dir}")

@@ -1,0 +1,7 @@
+{
+  "id": "terraria",
+  "name": "Terraria",
+  "match": {"any": ["Terraria.exe"]},
+  "writer": "relogic_resource_pack",
+  "why": "Chữ nằm trong JSON nhúng trong Terraria.exe (không phải .xnb); game có Resource Pack nên ghi gói thay vì sửa exe."
+}

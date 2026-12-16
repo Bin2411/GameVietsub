@@ -11,6 +11,7 @@ from .formats import addressables, dotnet_res, fromsoft, godot, klei, larian, ue
 from .formats import unity as unity_mod
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
+from . import profiles
 from .lang import language_of_name
 from .formats.renpy import RenpyHandler, renpy_script_files
 from .formats.rpgmaker import RpgMakerHandler, rpgmaker_data_files
@@ -268,31 +269,42 @@ def _detect(root: Path) -> EngineInfo:
                           "vào game: Mods > bật GameVietsub (mod chỉ chạy ở máy bạn).")
         return info
 
-    # ---------------- XNA/MonoGame (Stardew Valley): từ điển chuỗi trong Content/*.xnb
-    if xnb.is_stardew(root):
-        info = EngineInfo("MonoGame (Stardew Valley)", root)
-        target = root / "Mods" / "[CP] GameVietsub" / "content.json"
-        info.targets = [Target(target, xnb.XnbContentPatcherHandler(root / "Content"))]
-        info.notes.append("Bản dịch được ghi thành gói Content Patcher \"[CP] GameVietsub\" trong thư mục Mods "
-                          "(không sửa file game), kèm font có dấu do app tạo. Cần SMAPI + Content Patcher; trong game chọn "
-                          "ngôn ngữ \"TIẾNG VIỆT\" (nút do app thêm vào menu ngôn ngữ).")
-        if not (root / "Mods" / "ContentPatcher").is_dir():
-            info.warnings.append("Chưa thấy SMAPI/Content Patcher trong thư mục Mods: cần cài để bản dịch có hiệu lực.")
-        others = [d.name for d in (root / "Mods").glob("*") if d.is_dir() and "vietnam" in d.name.lower()]
-        if others:
-            info.notes.append(f"Đã có mod Việt hóa khác ({', '.join(others)}); bản dịch của app chỉ hiện khi "
-                              "chọn đúng nút \"TIẾNG VIỆT\" của app. Nếu game đang ở ngôn ngữ của mod đó, chọn ENGLISH "
-                              "trước rồi mới chọn nút của app (game không đổi thẳng giữa hai ngôn ngữ do mod thêm).")
-        return info
-
-    # ---------------- XNA/FNA .NET (Terraria): file JSON ngôn ngữ nhúng trong .exe
-    if "terraria.exe" in names:
-        info = EngineInfo("XNA/.NET (Terraria)", root)
+    # ---------------- XNA / MonoGame / FNA: Content/**/*.xnb (mọi game), hồ sơ game chọn bộ ghi theo hệ mod
+    prof = profiles.match(root)
+    writer = (prof or {}).get("writer")
+    if writer == "relogic_resource_pack":           # Terraria: chữ là JSON nhúng trong exe, ghi Resource Pack
+        info = EngineInfo("XNA/FNA (ReLogic)", root)
         pack = dotnet_res.terraria_pack_dir() / "pack.json"
         info.targets = [Target(pack, dotnet_res.DotnetJsonResourceHandler(root / "Terraria.exe"))]
         info.notes.append("Chữ của Terraria nằm trong Terraria.exe. Bản dịch được ghi thành gói tài nguyên "
                           f"\"GameVietsub\" ({pack.parent}); vào game: Workshop > Resource Packs để bật, "
                           "rồi chọn ngôn ngữ English.")
+        return info
+    content = xnb.xna_content(root)
+    if content:
+        rules = xnb.XnbRules.from_profile(prof)
+        if writer == "smapi_content_patcher":       # Stardew: SMAPI + Content Patcher, không sửa file game
+            info = EngineInfo(f"MonoGame ({prof['name']})", root)
+            target = root / "Mods" / "[CP] GameVietsub" / "content.json"
+            info.targets = [Target(target, xnb.XnbContentPatcherHandler(content, rules))]
+            info.notes.append("Bản dịch được ghi thành gói Content Patcher \"[CP] GameVietsub\" trong thư mục Mods "
+                              "(không sửa file game), kèm font có dấu do app tạo. Cần SMAPI + Content Patcher; trong game chọn "
+                              "ngôn ngữ \"TIẾNG VIỆT\" (nút do app thêm vào menu ngôn ngữ).")
+            if not (root / "Mods" / "ContentPatcher").is_dir():
+                info.warnings.append("Chưa thấy SMAPI/Content Patcher trong thư mục Mods: cần cài để bản dịch có hiệu lực.")
+            others = [d.name for d in (root / "Mods").glob("*") if d.is_dir() and "vietnam" in d.name.lower()]
+            if others:
+                info.notes.append(f"Đã có mod Việt hóa khác ({', '.join(others)}); bản dịch của app chỉ hiện khi "
+                                  "chọn đúng nút \"TIẾNG VIỆT\" của app. Nếu game đang ở ngôn ngữ của mod đó, chọn ENGLISH "
+                                  "trước rồi mới chọn nút của app (game không đổi thẳng giữa hai ngôn ngữ do mod thêm).")
+            return info
+        info = EngineInfo("XNA/MonoGame/FNA", root)
+        handler = xnb.XnbHandler(content, rules)    # một đối tượng chung: thêm dấu vào font một lần sau khi ghi
+        info.targets = [Target(f, handler) for f in rules.files(content)]
+        info.notes.append("Game XNA/MonoGame: app sửa trực tiếp các file .xnb chứa chữ (có sao lưu, khôi phục "
+                          "được) và thêm chữ có dấu vào font của game.")
+        if prof:
+            info.notes.append(f"Dùng hồ sơ riêng của {prof['name']}.")
         return info
 
     # ---------------- Các engine chưa hỗ trợ

@@ -1,8 +1,12 @@
-"""Font có dấu tiếng Việt cho game XNA/MonoGame, đặt trong gói bản dịch (không sửa file game):
+"""Font có dấu tiếng Việt cho game XNA / MonoGame / FNA.
 
-- Terraria: 5 font DynamicSpriteFont trong Content/Fonts -> thêm một trang chữ tiếng Việt, ghi vào Resource Pack.
-- Stardew Valley: SpriteFont1/SmallFont/tinyFont thêm chữ tiếng Việt; tạo thêm font BmFont (.fnt + ảnh) cho chữ
-  kiểu SpriteText (tên nhân vật, tiêu đề) và nút chọn ngôn ngữ, dùng cho ngôn ngữ riêng "Tiếng Việt (GameVietsub)".
+Chung cho mọi game: find_fonts() tìm mọi font ảnh (SpriteFont, DynamicSpriteFont) theo type reader, không theo tên;
+patch_fonts_inplace() thêm chữ có dấu vào từng font và ghi đè tại chỗ (có sao lưu) – dùng cho cách ghi mặc định.
+
+Theo hệ mod (font đặt trong gói bản dịch, không sửa file game):
+- ReLogic Resource Pack (Terraria): thêm một trang chữ tiếng Việt vào mọi font, bỏ trang chữ Hán cho nhẹ.
+- SMAPI Content Patcher (Stardew Valley): SpriteFont1/SmallFont/tinyFont thêm chữ; tạo thêm font BmFont (.fnt + ảnh)
+  cho chữ kiểu SpriteText (tên nhân vật, tiêu đề) và nút chọn ngôn ngữ, dùng cho ngôn ngữ riêng của app.
 
 Font chỉ dựng lại khi chưa có hoặc khi FONT_VERSION đổi (dựng font Terraria mất vài chục giây).
 """
@@ -57,11 +61,48 @@ def vietnamese_fonts(src_dir: Path, out_dir: Path, names, log=lambda m: None,
     return fonts
 
 
+FONT_READERS = ("Microsoft.Xna.Framework.Content.SpriteFontReader", "ReLogic.Graphics.DynamicSpriteFontReader")
+
+
+def find_fonts(content: Path) -> list[Path]:
+    """Mọi file font ảnh trong Content (nhận theo type reader). Xem thư mục/tên có chữ "font" trước;
+    không có thì quét cả Content."""
+    from .xnb import MAX_TEXT_XNB, main_reader
+    files = [f for f in sorted(content.rglob("*.xnb")) if f.stat().st_size < MAX_TEXT_XNB]
+    likely = [f for f in files if "font" in f.relative_to(content).as_posix().lower()]
+    for group in (likely, [f for f in files if f not in set(likely)]):
+        found = [f for f in group if main_reader(f).startswith(FONT_READERS)]
+        if found:
+            return found
+    return []
+
+
+def patch_fonts_inplace(content: Path, backup, log=lambda m: None) -> int:
+    """Thêm chữ có dấu vào mọi font của game, ghi đè tại chỗ (sao lưu trước). Trả số font đã sửa."""
+    n = 0
+    for f in find_fonts(content):
+        try:
+            data = f.read_bytes()
+            font = read_font(data)
+            added, failed = add_vietnamese(font)
+            if not added:
+                continue
+            backup.backup(f)
+            f.write_bytes(dump_font(font, data[3:4]))
+            backup.record_written(f)
+            n += 1
+            log(f"Font {f.name}: thêm {added} chữ tiếng Việt" + (f", chưa dựng được: {''.join(failed)}" if failed else ""))
+        except Exception as e:                    # font lạ: bỏ qua, chữ vẫn hiện nhưng có thể thiếu dấu
+            log(f"Không thêm được chữ có dấu vào font {f.name}: {e}")
+    return n
+
+
 def terraria_fonts(game_content: Path, pack_dir: Path, log=lambda m: None) -> bool:
     out = pack_dir / "Content" / "Fonts"
-    if _fresh(out, TERRARIA_FONTS):
+    names = [f.stem for f in find_fonts(game_content / "Fonts")] or list(TERRARIA_FONTS)
+    if _fresh(out, names):
         return True
-    return bool(vietnamese_fonts(game_content / "Fonts", out, TERRARIA_FONTS, log, drop_cjk=True))
+    return bool(vietnamese_fonts(game_content / "Fonts", out, names, log, drop_cjk=True))
 
 
 # ------------------------------------------------------------------ Stardew: BmFont + nút ngôn ngữ
