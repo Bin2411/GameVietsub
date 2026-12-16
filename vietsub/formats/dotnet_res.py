@@ -130,6 +130,11 @@ class DotnetJsonResourceHandler(Handler):
                 (loc / f"en-US.GameVietsub{i}.json").write_text(new, encoding="utf-8")
                 wrote = True
         if wrote:
+            from .xna_fonts import terraria_fonts
+            try:
+                terraria_fonts(self.exe.parent / "Content", path.parent)
+            except Exception:
+                pass                                  # thiếu font có dấu: chữ vẫn hiện, chỉ mất dấu
             path.write_text(json.dumps({"Name": "GameVietsub - Tiếng Việt", "Author": "GameVietsub",
                                         "Description": "Bản dịch tiếng Việt tạo bởi GameVietsub.",
                                         "Version": {"major": 1, "minor": 0}}, ensure_ascii=False, indent=2),

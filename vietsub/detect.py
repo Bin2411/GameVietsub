@@ -274,13 +274,15 @@ def _detect(root: Path) -> EngineInfo:
         target = root / "Mods" / "[CP] GameVietsub" / "content.json"
         info.targets = [Target(target, xnb.XnbContentPatcherHandler(root / "Content"))]
         info.notes.append("Bản dịch được ghi thành gói Content Patcher \"[CP] GameVietsub\" trong thư mục Mods "
-                          "(không sửa file game). Cần SMAPI + Content Patcher, chơi bằng ngôn ngữ English.")
+                          "(không sửa file game), kèm font có dấu do app tạo. Cần SMAPI + Content Patcher; trong game chọn "
+                          "ngôn ngữ \"TIẾNG VIỆT\" (nút do app thêm vào menu ngôn ngữ).")
         if not (root / "Mods" / "ContentPatcher").is_dir():
             info.warnings.append("Chưa thấy SMAPI/Content Patcher trong thư mục Mods: cần cài để bản dịch có hiệu lực.")
         others = [d.name for d in (root / "Mods").glob("*") if d.is_dir() and "vietnam" in d.name.lower()]
         if others:
-            info.notes.append(f"Đã có mod Việt hóa khác ({', '.join(others)}); khi chọn ngôn ngữ của mod đó, "
-                              "bản dịch của app sẽ không hiện.")
+            info.notes.append(f"Đã có mod Việt hóa khác ({', '.join(others)}); bản dịch của app chỉ hiện khi "
+                              "chọn đúng nút \"TIẾNG VIỆT\" của app. Nếu game đang ở ngôn ngữ của mod đó, chọn ENGLISH "
+                              "trước rồi mới chọn nút của app (game không đổi thẳng giữa hai ngôn ngữ do mod thêm).")
         return info
 
     # ---------------- XNA/FNA .NET (Terraria): file JSON ngôn ngữ nhúng trong .exe

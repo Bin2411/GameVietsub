@@ -21,10 +21,40 @@ _LOCALE = re.compile(r"\.[a-z]{2}-[A-Z]{2}\.xnb$", re.I)
 _DICT = re.compile(r"DictionaryReader`2\[\[System\.(String|Int32),[^\]]*\],\[System\.String,")
 TEXT_DIRS = ("Strings", "Characters/Dialogue", "Data")
 # tài nguyên Data chỉ chứa dữ liệu kỹ thuật / tên tham chiếu, không nên dịch
-_DATA_SKIP = re.compile(r"^Data/(NPCGiftTastes|ObjectContextTags|AnimationDescriptions|Achievements|"
+_DATA_SKIP = re.compile(r"^Data/(ObjectContextTags|AnimationDescriptions|Achievements|"
                         r"TailoringRecipes|CraftingRecipes|CookingRecipes|FarmAnimals|Fish|Locations)$")
 _QUOTED = re.compile(r'"([^"]*)"')
+# Data/* dạng nhiều trường "/": chỉ dịch các cột là chữ hiển thị (cột khác là tên nội bộ, mã số, cờ).
+# Tài nguyên Data không có trong bảng và có "/" thì bỏ qua (trừ kịch bản sự kiện/lễ hội: lấy lời trong ngoặc kép).
+DATA_WHOLE = {"Data/mail", "Data/ExtraDialogue", "Data/EngagementDialogue", "Data/SecretNotes", "Data/TV/TipChannel"}
+DATA_FIELDS = {
+    "Data/NPCGiftTastes": {0, 2, 4, 6, 8},
+    "Data/Quests": {1, 2, 3},
+    "Data/hats": {1, 5},
+    "Data/Boots": {1, 6},
+    "Data/TV/CookingChannel": {1},
+}
 PACK_ID = "GameVietsub.Translation"
+LANG_CODE = "gvvi"                       # ngôn ngữ riêng "Tiếng Việt (GameVietsub)" trong menu chọn ngôn ngữ
+
+
+def language_changes(line_spacing: int) -> list[dict]:
+    """Khai báo ngôn ngữ riêng có font BmFont tiếng Việt + nạp font/nút do app tạo (assets/)."""
+    when = {"Language": LANG_CODE}
+    zoom = round(48 / max(1, line_spacing), 2)
+    return [
+        {"Action": "EditData", "Target": "Data/AdditionalLanguages", "Entries": {PACK_ID: {
+            "ID": PACK_ID, "LanguageCode": LANG_CODE, "ButtonTexture": "Mods/GameVietsub/Button",
+            "UseLatinFont": False, "FontFile": "Fonts/GameVietsub", "FontPixelZoom": zoom,
+            "FontApplyYOffset": True, "NumberComma": ",", "TimeFormat": "[HOURS_24]:[MINUTES]",
+            "ClockTimeFormat": "[HOURS_24]:[MINUTES]", "ClockDateFormat": "[DAY_OF_WEEK]. [DAY_OF_MONTH]",
+            "UseGenderedCharacterTranslations": False}}},
+        {"Action": "Load", "Target": "Mods/GameVietsub/Button", "FromFile": "assets/Button.png"},
+        {"Action": "Load", "Target": "Fonts/GameVietsub", "FromFile": "assets/GameVietsub.fnt"},
+        {"Action": "Load", "Target": "Fonts/GameVietsub_0", "FromFile": "assets/GameVietsub_0.png"},
+        {"Action": "Load", "Target": "Fonts/SpriteFont1, Fonts/SmallFont, Fonts/tinyFont",
+         "FromFile": "assets/{{TargetWithoutPath}}.xnb", "When": when},
+    ]
 MANIFEST = {
     "Name": "GameVietsub - Tiếng Việt",
     "Author": "GameVietsub",
@@ -124,17 +154,23 @@ def text_assets(content: Path) -> list[Path]:
     return out
 
 
+_WORD = re.compile(r"^[A-Za-z@'\u2019,.!?\u2026:;()\"-]*[A-Za-z][A-Za-z@'\u2019,.!?\u2026:;()\"-]*$")
+
+
 def _sentence(s: str, min_words: int) -> bool:
+    """Câu văn thật: đủ số từ, đa số token là chữ (không phải danh sách mã số / tên định danh)."""
     s2 = s.strip()
-    return (len(s2.split()) >= min_words and is_translatable(s2) and looks_english(s2)
-            and not re.fullmatch(r"[\w./\\-]+", s2))
+    toks = s2.split()
+    words = [t for t in toks if _WORD.match(t)]
+    return (len(words) >= min_words and len(words) >= 0.7 * len(toks) and is_translatable(s2)
+            and looks_english(s2))
 
 
 def pieces(asset: str, value: str):
     """Sinh (vị trí, chuỗi) cần dịch trong một giá trị. Vị trí: 'w' (cả giá trị) hoặc 'f{i}' / 'f{i}q{j}'."""
     if not value:
         return
-    if not asset.startswith("Data/"):
+    if not asset.startswith("Data/") or asset in DATA_WHOLE:
         if is_translatable(value):
             yield "w", value
         return
@@ -143,12 +179,15 @@ def pieces(asset: str, value: str):
             yield "w", value
         return
     script = asset.startswith(("Data/Events", "Data/Festivals"))
+    cols = DATA_FIELDS.get(asset)
+    if not script and cols is None:
+        return
     for i, fld in enumerate(value.split("/")):
-        if '"' in fld:
+        if script:
             for j, q in enumerate(_QUOTED.findall(fld)):
                 if any(c.isalpha() for c in q) and is_translatable(q):
                     yield f"f{i}q{j}", q
-        elif not script and _sentence(fld, 3):
+        elif i in cols and _sentence(fld, 1):
             yield f"f{i}", fld
 
 
@@ -224,10 +263,16 @@ class XnbContentPatcherHandler(Handler):
                 if repl:
                     entries[k] = apply(v, repl)
             if entries:
-                changes.append({"Action": "EditData", "Target": asset, "Entries": entries})
+                changes.append({"Action": "EditData", "Target": asset, "Entries": entries,
+                                "When": {"Language": LANG_CODE}})
         if not changes:
             return False
         path.parent.mkdir(parents=True, exist_ok=True)
+        from .xna_fonts import stardew_fonts
+        if stardew_fonts(self.content, path.parent):
+            from .spritefont import read_font
+            line = read_font((path.parent / "assets" / "SpriteFont1.xnb").read_bytes()).line_spacing
+            changes = language_changes(line) + changes
         path.write_text(json.dumps({"Format": "2.0.0", "Changes": changes}, ensure_ascii=False, indent=2),
                         encoding="utf-8")
         (path.parent / "manifest.json").write_text(json.dumps(MANIFEST, ensure_ascii=False, indent=2),
