@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import math
 
-from PySide6.QtCore import (QAbstractAnimation, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF,
+from PySide6.QtCore import (QAbstractAnimation, QEvent, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF,
                             QPropertyAnimation, QRect, QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer,
                             QVariantAnimation, Property, QPauseAnimation)
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap)
 from PySide6.QtWidgets import (QGraphicsOpacityEffect, QHBoxLayout, QLabel, QProgressBar, QStyle,
-                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QWidget)
+                               QStyledItemDelegate, QStyleOptionViewItem, QTableWidget, QWidget,
+                               QAbstractButton)
 
 from . import theme
 
@@ -269,6 +270,27 @@ class GameTable(QTableWidget):
         self.setMouseTracking(True)
         self.viewport().setMouseTracking(True)
         self.viewport().setCursor(Qt.PointingHandCursor)
+        self._corner_label = None
+
+    def set_corner_text(self, text: str):
+        """Chữ ở ô góc trên bên trái (tiêu đề của cột số thứ tự)."""
+        btn = self.findChild(QAbstractButton)
+        if btn is None:
+            return
+        if self._corner_label is None:
+            self._corner_label = QLabel(btn)
+            self._corner_label.setAlignment(Qt.AlignCenter)
+            self._corner_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+            self._corner_label.setStyleSheet(f"color: {theme.TEXT}; font-weight: 700; font-size: 9.5pt;"
+                                             " background: transparent;")
+            btn.installEventFilter(self)
+        self._corner_label.setText(text)
+        self._corner_label.resize(btn.size())
+
+    def eventFilter(self, obj, e):
+        if self._corner_label is not None and obj is self._corner_label.parent() and e.type() == QEvent.Resize:
+            self._corner_label.resize(obj.size())
+        return super().eventFilter(obj, e)
 
     def mouseMoveEvent(self, e):
         r = self.rowAt(int(e.position().y()))
@@ -351,7 +373,7 @@ class BadgeDelegate(RowDelegate):
         fm = o.fontMetrics
         w = fm.horizontalAdvance(text) + 34
         bw = min(w, o.rect.width() - 12)
-        r = QRectF(o.rect.center().x() - bw / 2, o.rect.center().y() - 11, bw, 22)   # căn giữa ô
+        r = QRectF(o.rect.x() + 14, o.rect.center().y() - 11, bw, 22)   # căn trái, cách mép 14px
         bg = QColor(c)
         alpha = 0.18
         if cat == "pending":

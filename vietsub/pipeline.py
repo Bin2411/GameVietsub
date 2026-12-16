@@ -8,7 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import placeholders
+from . import optimize, placeholders
 from .backup import BackupManager
 from .config import Settings
 from .cost import THINKING_OVERHEAD, Budget, Estimate, cost_usd, est_output_tokens, est_tokens
@@ -30,6 +30,8 @@ class Item:
     protected: str
     found: list[str]
     translation: str | None = None
+    nums: list[str] = field(default_factory=list)        # số đã thay bằng ⟦i⟧ trong mẫu (optimize.number_template)
+    group: list["Item"] = field(default_factory=list)    # chuỗi khác chỉ ở con số, dùng chung bản dịch mẫu
 
 
 @dataclass
@@ -162,7 +164,8 @@ class Pipeline:
             if t is not None:
                 it.translation = t
                 from_tm += 1
-        todo = [it for it in items.values() if it.translation is None]
+        todo = self._group_numbers([it for it in items.values() if it.translation is None])
+        merged = sum(len(it.group) for it in todo)
         batches: list[tuple[str, list[Item]]] = []
         for kind, model in (("short", self.s.model_short), ("long", self.s.model_long)):
             cur: list[Item] = []
@@ -175,12 +178,35 @@ class Pipeline:
                 chars += len(it.protected)
             if cur:
                 batches.append((model, cur))
-        ctx = GameContext(self.name, info.engine, self.genres, self.description, self.glossary())
+        names = optimize.find_proper_names([it.core for it in items.values()])
+        ctx = GameContext(self.name, info.engine, self.genres, self.description, self.glossary(), names)
         system = build_system_prompt(ctx)
         est = self._estimate(batches, system)
         self.log(f"{len(items)} chuỗi khác nhau; {from_tm} chuỗi đã có trong bộ nhớ dịch (miễn phí); "
-                 f"còn {len(todo)} chuỗi cần dịch trong {len(batches)} lô.")
+                 f"còn {len(todo) + merged} chuỗi cần dịch trong {len(batches)} lô"
+                 + (f" ({merged} chuỗi chỉ khác con số dùng chung bản dịch)" if merged else "")
+                 + (f"; {len(names)} tên riêng được giữ nguyên" if names else "") + ".")
         return Plan(info, units, items, from_tm, batches, est, system)
+
+    @staticmethod
+    def _group_numbers(todo: list[Item]) -> list[Item]:
+        """Chuỗi chỉ khác nhau ở con số ("Level 1", "Level 2") chỉ gửi một mẫu "Level ⟦0⟧" đi dịch."""
+        leads: dict[tuple[str, str], Item] = {}
+        out = []
+        for it in todo:
+            tmpl, nums = optimize.number_template(it.protected)
+            if not nums:
+                out.append(it)
+                continue
+            it.nums = nums
+            key = (it.kind, tmpl)
+            if key in leads:
+                leads[key].group.append(it)
+                continue
+            it.protected = tmpl
+            leads[key] = it
+            out.append(it)
+        return out
 
     def _batch_estimate(self, model: str, batch: list[Item], sys_tokens: int, first: bool) -> tuple[int, int, float]:
         body = sum(est_tokens(it.protected) + est_tokens(it.context) + 15 for it in batch) + 20
@@ -210,11 +236,16 @@ class Pipeline:
     def _accept(self, it: Item, raw: str | None, model: str) -> bool:
         if raw is None:
             return False
-        restored = placeholders.restore(raw, it.found)
+        restored = placeholders.restore(raw, it.found + it.nums)
         if restored is None or not restored.strip():
             return False
         it.translation = restored
         self.tm.put(it.core, restored, self.key, it.kind, model)
+        for g in it.group:                       # các chuỗi cùng mẫu: điền lại con số của từng chuỗi
+            r = placeholders.restore(raw, g.found + g.nums)
+            if r and r.strip():
+                g.translation = r
+                self.tm.put(g.core, r, self.key, g.kind, model)
         return True
 
     def translate(self, plan: Plan, workers: int = 4) -> RunReport:
@@ -277,13 +308,13 @@ class Pipeline:
                         self.log(f"Model từ chối một lô {len(batch)} chuỗi; giữ nguyên bản gốc cho các chuỗi đó.")
                     for i, it in enumerate(batch):
                         if self._accept(it, res.translations.get(str(i)), res.model):
-                            rep.translated += 1
+                            rep.translated += 1 + sum(1 for g in it.group if g.translation)
                         elif res.stop_reason != "refusal":
                             retry.append(it)
                     done += len(batch)
                     self.progress(done, total)
                     self.log(f"Đã dịch {done}/{total} chuỗi - chi phí ${budget.spent:.4f} / ${budget.limit:.2f}")
-        rep.skipped_budget = sum(len(b) for _, b in queue)
+        rep.skipped_budget = sum(1 + len(it.group) for _, b in queue for it in b)
         if self._cancel.is_set():
             rep.cancelled = True
             return
@@ -306,7 +337,7 @@ class Pipeline:
                 budget.settle(est * 1.3, res.usd)
                 for i, it in enumerate(batch):
                     if self._accept(it, res.translations.get(str(i)), res.model):
-                        rep.translated += 1
+                        rep.translated += 1 + sum(1 for g in it.group if g.translation)
         if rep.stopped_by_budget:
             self.log("Đã dừng vì chạm trần chi phí. Phần đã dịch được lưu lại; chạy tiếp sẽ không trả tiền lại.")
 
@@ -318,7 +349,7 @@ class Pipeline:
             _, _, est = self._batch_estimate(model, batch, sys_tokens, model not in first)
             if not budget.try_reserve(est * 1.3):
                 rep.stopped_by_budget = True
-                rep.skipped_budget += len(batch)
+                rep.skipped_budget += sum(1 + len(it.group) for it in batch)
                 continue
             first.add(model)
             cid = f"b{n}"
@@ -336,7 +367,7 @@ class Pipeline:
             budget.spent += res.usd
             for i, it in enumerate(chosen[cid]):
                 if self._accept(it, res.translations.get(str(i)), res.model):
-                    rep.translated += 1
+                    rep.translated += 1 + sum(1 for g in it.group if g.translation)
         self.log(f"Batch xong: chi phí thực ${budget.spent:.4f}")
 
     # ------------------------------------------------------------------ 4. ghi file

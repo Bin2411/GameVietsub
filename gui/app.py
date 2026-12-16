@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import traceback
 from datetime import datetime
 from html import escape as html_escape
@@ -12,16 +13,17 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, Qt, QThread, QTimer, QUr
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
+                               QHeaderView, QInputDialog, QSizePolicy, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 from gui import shortcut, theme
 from gui.details import (AchievementRow, AchievementsDialog, FontPicker, HeroBanner, ImageLoader, NewsRow,
-                         NotificationPanel, StatTile,
+                         NotificationPanel, StatTile, WishDetail,
                          fmt_ago, fmt_hours, fmt_size, stat_grid)
 from vietsub.backup import BackupManager
 from vietsub import news as steam_news
+from vietsub import wishlist as steam_wishlist
 from vietsub.steam import achievements, current_user, library_images
 from gui.widgets import (BadgeDelegate, GameTable, RowDelegate, SmoothProgress, Spinner, StepBar, TaskProgress,
                          Toast, app_icon,
@@ -60,8 +62,6 @@ SORTS = [("Tên A → Z", "name", False), ("Tên Z → A", "name", True),
          ("Chơi gần đây nhất", "last", True), ("Dung lượng lớn nhất", "size", True),
          ("Tình trạng tiếng Việt", "vn", False)]
 SORTS = [(t, (k, rev)) for t, k, rev in SORTS]
-LEVEL_ICON = {safety.SAFE: QMessageBox.Information, safety.CAUTION: QMessageBox.Warning,
-              safety.DANGER: QMessageBox.Critical}
 
 
 class Worker(QObject):
@@ -155,6 +155,18 @@ class SettingsDialog(QDialog):
         self.steam = QLineEdit(s.custom_steam_path)
         self.steam.setPlaceholderText("Tự tìm (để trống)")
         f.addRow("Thư mục Steam", self.steam)
+        self.h_key = QCheckBox("Bấm Ctrl+Shift+G khi đang chơi để mở trợ lý chơi game")
+        self.h_key.setChecked(s.helper_hotkey)
+        f.addRow("Trợ lý chơi game", self.h_key)
+        self.h_shot = QCheckBox("Tự chụp màn hình game kèm câu hỏi khi mở bằng phím tắt")
+        self.h_shot.setChecked(s.helper_auto_screenshot)
+        f.addRow(self.h_shot)
+        self.h_web = QCheckBox("Cho trợ lý tra hướng dẫn, wiki của game trên web (mỗi lượt tra ≈ 260₫)")
+        self.h_web.setChecked(s.helper_web_search)
+        f.addRow(self.h_web)
+        self.h_model = QComboBox(); self.h_model.setEditable(True); self.h_model.addItems(MODELS)
+        self.h_model.setCurrentText(s.helper_model)
+        f.addRow("Model của trợ lý", self.h_model)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
@@ -177,6 +189,9 @@ class SettingsDialog(QDialog):
         s.check_updates = self.upd.isChecked()
         s.community_lookup = self.community.isChecked()
         s.virustotal_api_key = self.vt.text().strip()
+        s.helper_hotkey, s.helper_auto_screenshot = self.h_key.isChecked(), self.h_shot.isChecked()
+        s.helper_web_search = self.h_web.isChecked()
+        s.helper_model = self.h_model.currentText().strip() or "claude-opus-5-5"
 
 
 class MainWindow(QMainWindow):
@@ -185,11 +200,12 @@ class MainWindow(QMainWindow):
     vn_done = Signal(str)
     news_loaded = Signal(str, object)    # appid, danh sách tin của một game
     lib_news_done = Signal(object)        # tin của cả thư viện
+    wish_done = Signal(object, object, str)  # wishlist, đợt giảm mới, lỗi (nếu có)
     task_progress = Signal(str, int, int)  # tiến trình của việc nền chạy bằng luồng Python
 
     def __init__(self):
         super().__init__()
-        self.setWindowTitle(f"GameVietsub {__version__} - Việt hóa game Steam")
+        self.setWindowTitle("GameVietsub")
         self.resize(1280, 760)
         self.s = load_settings()
         self.games: list[Game] = []
@@ -202,6 +218,11 @@ class MainWindow(QMainWindow):
         self.vn_done.connect(self._on_vn_done)
         self.news_loaded.connect(self._on_news_loaded)
         self.lib_news_done.connect(self._on_lib_news)
+        self.wish_done.connect(self._on_wishlist)
+        self.wish: list = []
+        self._wish_running = False
+        self._wish_error = ""
+        self.prices = steam_wishlist.PriceHistory()
         self.task_progress.connect(self.task_set)
         self.tasks: dict[str, list] = {}
         self.seen = steam_news.SeenStore()
@@ -214,11 +235,8 @@ class MainWindow(QMainWindow):
         header = QFrame(); header.setObjectName("header")
         hl = QHBoxLayout(header); hl.setContentsMargins(18, 10, 14, 10); hl.setSpacing(10)
         logo = QLabel(); logo.setPixmap(paint_logo(40))
-        names = QVBoxLayout(); names.setSpacing(0)
         an = QLabel("GameVietsub"); an.setObjectName("appName")
-        self.account = QLabel(""); self.account.setObjectName("appSub")
-        names.addWidget(an); names.addWidget(self.account)
-        hl.addWidget(logo); hl.addLayout(names); hl.addStretch(1)
+        hl.addWidget(logo); hl.addWidget(an); hl.addStretch(1)
         self.spinner = Spinner(header)
         self.status = QLabel(""); self.status.setObjectName("muted")
         self.spinner.hide(); self.status.hide()
@@ -231,9 +249,13 @@ class MainWindow(QMainWindow):
         self.notif = NotificationPanel(self)
         self.notif.open_item.connect(self._open_news_item)
         self.notif.mark_all.connect(self._mark_all_news)
+        self.overlay = None
+        self.hotkey = None
         for text, tip, fn in (("⟳  Làm mới", "Đọc lại thư viện Steam và tải lại tin cập nhật",
                                lambda: self.load_games(refresh=True)),
                               ("＋  Thêm game", "Thêm game không có trên Steam", self.add_manual),
+                              ("🎮  Trợ lý game", "Hỏi đáp khi bị kẹt trong game (phím tắt Ctrl+Shift+G khi đang "
+                               "chơi)", self.open_helper),
                               ("🛡  Kiểm tra file", "Quét virus và kiểm tra nguồn của file Việt hóa đã tải về",
                                self.check_file),
                               ("🖥  Lối tắt Desktop", "Tạo biểu tượng mở app ngoài màn hình Desktop",
@@ -247,6 +269,18 @@ class MainWindow(QMainWindow):
         # ---------------- cột trái: tìm kiếm, ô lọc, bảng game
         left = QFrame(); left.setObjectName("card")
         ll = QVBoxLayout(left); ll.setContentsMargins(14, 14, 14, 8); ll.setSpacing(10)
+        tabs = QHBoxLayout(); tabs.setSpacing(6)
+        self.tab_group = QButtonGroup(self); self.tab_group.setExclusive(True)
+        self.tab_lib = QPushButton("📚  Thư viện"); self.tab_wish = QPushButton("⭐  Wishlist")
+        for i, b in enumerate((self.tab_lib, self.tab_wish)):
+            b.setObjectName("tab"); b.setCheckable(True); b.setCursor(Qt.PointingHandCursor)
+            self.tab_group.addButton(b, i); tabs.addWidget(b)
+        tabs.addStretch(1)
+        self.tab_lib.setChecked(True)
+        self.tab_group.idClicked.connect(self._switch_tab)
+        ll.addLayout(tabs)
+        self.left_stack = QStackedWidget()
+        lib_page = QWidget(); lib_l = QVBoxLayout(lib_page); lib_l.setContentsMargins(0, 0, 0, 0); lib_l.setSpacing(10)
         self.search = QLineEdit(); self.search.setObjectName("search")
         self.search.setPlaceholderText("🔍  Tìm game trong thư viện...")
         self.search.textChanged.connect(self._filter)
@@ -262,7 +296,7 @@ class MainWindow(QMainWindow):
         self.btn_filter.setMenu(self.filter_menu)
         srow = QHBoxLayout(); srow.setSpacing(8)
         srow.addWidget(self.search, 1); srow.addWidget(self.btn_filter)
-        ll.addLayout(srow)
+        lib_l.addLayout(srow)
 
         self.list = GameTable(0, 4)
         self.list.setHorizontalHeaderLabels(["Game", "Tiếng Việt", "Bản Việt hóa (nhóm)", "Đã chơi"])
@@ -272,6 +306,7 @@ class MainWindow(QMainWindow):
         vh = self.list.verticalHeader()          # cột số thứ tự 1, 2, 3...
         vh.setVisible(True); vh.setDefaultAlignment(Qt.AlignCenter); vh.setFixedWidth(46)
         vh.setSectionResizeMode(QHeaderView.Fixed); vh.setSectionsClickable(False)
+        self.list.set_corner_text("STT")
         self.list.setWordWrap(False)
         hh = self.list.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
@@ -295,9 +330,12 @@ class MainWindow(QMainWindow):
         self.list.setItemDelegateForColumn(1, self.badges)
         self.list.setSortingEnabled(False)
         self.list.itemSelectionChanged.connect(lambda: self._select(self.list.currentRow()))
-        ll.addWidget(self.list, 1)
+        lib_l.addWidget(self.list, 1)
         self.vn_summary = QLabel(""); self.vn_summary.setObjectName("muted")
-        ll.addWidget(self.vn_summary)
+        lib_l.addWidget(self.vn_summary)
+        self.left_stack.addWidget(lib_page)
+        self.left_stack.addWidget(self._build_wish_page())
+        ll.addWidget(self.left_stack, 1)
 
         # ---------------- cột phải: chưa chọn game / chi tiết game
         self.stack = QStackedWidget()
@@ -352,10 +390,7 @@ class MainWindow(QMainWindow):
         self.vn_box.setTextFormat(Qt.RichText)
         self.vn_box.setOpenExternalLinks(True)
         self.vn_box.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        self.btn_force_ai = QPushButton("Vẫn muốn tự dịch bằng AI?"); self.btn_force_ai.setObjectName("ghost")
-        self.btn_force_ai.setCursor(Qt.PointingHandCursor)
-        self.btn_force_ai.clicked.connect(lambda: self._show_ai(True))
-        vl.addWidget(s1); vl.addWidget(self.vn_box); vl.addWidget(self.btn_force_ai, 0, Qt.AlignLeft)
+        vl.addWidget(s1); vl.addWidget(self.vn_box)
         dl.addWidget(vn_card)
 
         # --- Việt hóa bằng AI (chỉ cho game chưa có tiếng Việt / bản miễn phí)
@@ -387,11 +422,15 @@ class MainWindow(QMainWindow):
         self.btn_gloss = QPushButton("Thuật ngữ")
         self.btn_gloss.setToolTip("Danh sách thuật ngữ dịch cố định cho game này (tên riêng, kỹ năng...)")
         self.btn_drop = QPushButton("Hủy")
-        prow.addWidget(self.btn_start); prow.addWidget(self.btn_gloss); prow.addWidget(self.btn_drop); prow.addStretch(1)
+        self.btn_compare = QPushButton("⚖  So sánh model")
+        self.btn_compare.setToolTip("Dịch thử vài câu của game bằng Haiku, Sonnet, Opus để chọn model rẻ mà dịch tốt")
+        prow.addWidget(self.btn_start); prow.addWidget(self.btn_compare); prow.addWidget(self.btn_gloss)
+        prow.addWidget(self.btn_drop); prow.addStretch(1)
         pb.addLayout(prow)
         self.btn_cancel = QPushButton("■  Dừng")
         for b, fn in ((self.btn_go, self.start), (self.btn_start, self.begin_translation),
                       (self.btn_gloss, self.edit_glossary), (self.btn_drop, self._drop_plan),
+                      (self.btn_compare, self.compare_models),
                       (self.btn_cancel, self.cancel)):
             b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
         al.addWidget(s2); al.addWidget(self.ai_intro); al.addWidget(self.btn_go, 0, Qt.AlignLeft)
@@ -436,10 +475,13 @@ class MainWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         scroll.setWidget(self.detail)
         self.stack.addWidget(scroll)
+        self.wish_detail = WishDetail(self.images)
+        wscroll = QScrollArea(); wscroll.setWidgetResizable(True); wscroll.setFrameShape(QFrame.NoFrame)
+        wscroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff); wscroll.setWidget(self.wish_detail)
+        self.stack.addWidget(wscroll)
         self._achs: list = []
         self._plan = None
         self._game_fonts: list = []
-        self._ai_forced = False
 
         # Nhật ký kỹ thuật không hiện trên giao diện: chỉ ghi ra file để gỡ lỗi khi cần.
         self._log_lines: list[str] = []
@@ -466,6 +508,16 @@ class MainWindow(QMainWindow):
         if self.s.check_updates and updater.UPDATE_REPO:
             self.update_found.connect(self._offer_update)
             threading.Thread(target=self._bg_check, daemon=True).start()
+        self._setup_hotkey()
+        # nạp sẵn thư viện gọi AI ở luồng nền (mất vài giây lần đầu) để trợ lý chơi game trả lời ngay
+        threading.Thread(target=lambda: __import__("anthropic"), daemon=True).start()
+
+    def closeEvent(self, ev):
+        if self.hotkey:
+            self.hotkey.unregister()
+        if self.overlay:
+            self.overlay.close()
+        super().closeEvent(ev)
 
     # ------------------------------------------------------------ danh sách game
     def load_games(self, quiet: bool = False, refresh: bool = False):
@@ -478,14 +530,13 @@ class MainWindow(QMainWindow):
         games += [Game(name=m["name"], path=Path(m["path"]), source="manual") for m in self.s.manual_games
                   if Path(m["path"]).is_dir()]
         self.games = games
-        self.account.setText(f"Thư viện Steam của {user.persona or user.account}" if user
-                             else "Thư viện Steam" if root else "Không thấy Steam")
         self.task_set("lib", 2, 3)
         self._filter(keep)
         self._rewatch(root)
         self.task_end("lib")
         self.lookup_vietnamese()
         self.refresh_library_news(refresh=refresh)
+        self.refresh_wishlist()
         if quiet:
             added = [g.name for g in games if (g.appid or str(g.path)) not in before]
             if added:
@@ -670,7 +721,6 @@ class MainWindow(QMainWindow):
         self._last_info = None
         self.pipeline = None
         self._plan = None
-        self._ai_forced = False
         if g:
             self.title.setText(g.name)
             self.path.setText(str(g.path))
@@ -722,16 +772,11 @@ class MainWindow(QMainWindow):
             AchievementsDialog(g.name, self._achs, self.images, self).exec()
 
     # ------------------------------------------------------------ phần dịch bằng AI
-    def _show_ai(self, forced: bool = False):
-        if forced:
-            self._ai_forced = True
+    def _show_ai(self):
+        """Game đã có tiếng Việt (Steam hoặc bản miễn phí) thì không cần phần dịch bằng AI."""
         g = self.current()
         cat = self._category(g) if g else "unknown"
-        has_vi = cat in ("steam", "free")
-        self.ai_card.setVisible(not has_vi or self._ai_forced)
-        self.btn_force_ai.setVisible(has_vi and not self._ai_forced)
-        if forced:
-            fade_in(self.ai_card, 260)
+        self.ai_card.setVisible(cat not in ("steam", "free"))
 
     def _reset_ai(self):
         """Trạng thái gọn: chỉ một nút "Dịch Việt hóa"."""
@@ -866,19 +911,9 @@ class MainWindow(QMainWindow):
         cat = st.category
         big = "font-size:12.5pt; font-weight:700"
         if cat == "steam":
-            lines = [f"<span style='color:{color}; {big}'>✓ Đã có sẵn tiếng Việt trên Steam</span>",
-                     f"<span style='color:{theme.MUTED}'>Chỉ cần chọn Tiếng Việt trong phần ngôn ngữ của game.</span>"]
+            lines = [f"<span style='color:{color}; {big}'>✓ Đã có sẵn tiếng Việt trên Steam</span>"]
         elif cat == "free":
-            links, seen = [], set()
-            for m in st.matches:
-                t = m.translation
-                if t.free is False or t.group_name in seen:
-                    continue
-                seen.add(t.group_name)
-                links.append(f"<a style='color:{theme.ACCENT}; text-decoration:none' href='{html_escape(t.url)}'>"
-                             f"{html_escape(t.group_name)} ↗</a>")
-            lines = [f"<span style='color:{color}; {big}'>✓ Đã có bản Việt hóa miễn phí</span>",
-                     f"<span style='color:{theme.MUTED}'>Tải tại:</span> " + " &nbsp;·&nbsp; ".join(links)]
+            lines = [f"<span style='color:{color}; {big}'>✓ Đã có bản Việt hóa miễn phí</span>"]
         elif cat == "paid":
             lines = [f"<span style='color:{color}; {big}'>Chỉ có bản Việt hóa trả phí</span>"]
         elif cat == "none":
@@ -1003,8 +1038,24 @@ class MainWindow(QMainWindow):
             games = list(dict.fromkeys(i.game for i in items if self.seen.is_new(i)))
             self.toast(f"🔔 {n} tin cập nhật mới: {', '.join(games[:3])}" + (" ..." if len(games) > 3 else ""), "info")
 
+    def _sale_notifs(self) -> list:
+        out = []
+        for w in self.wish:
+            if not w.on_sale:
+                continue
+            low = f" · giảm thấp nhất {w.low_fmt} (-{w.low_pct}%)" if w.low_pct else ""
+            end = (f" · đến {time.strftime('%d/%m', time.localtime(w.discount_end))}" if w.discount_end else "")
+            out.append(steam_news.NewsItem(
+                appid=f"sale:{w.appid}", gid=w.appid, title=f"Đang giảm {w.discount}%: {w.final_fmt}",
+                url=w.store_url, date=w.sale_since or int(time.time()),
+                summary=f"Giá gốc {w.original_fmt}{low}{end}.", tags=["sale"], game=w.name))
+        return out
+
+    def _all_notifs(self) -> list:
+        return sorted(self._sale_notifs() + self.lib_news, key=lambda n: -n.date)
+
     def _new_count(self) -> int:
-        return sum(1 for i in self.lib_news if self.seen.is_new(i))
+        return sum(1 for i in self._all_notifs() if self.seen.is_new(i))
 
     def _update_bell(self):
         n = self._new_count()
@@ -1012,53 +1063,192 @@ class MainWindow(QMainWindow):
         self.btn_bell.setProperty("hasNew", bool(n))
         self.btn_bell.style().unpolish(self.btn_bell); self.btn_bell.style().polish(self.btn_bell)
         if self.notif.isVisible():
-            self.notif.set_items(self.lib_news, self.seen.is_new, self._news_running)
+            self.notif.set_items(self._all_notifs(), self.seen.is_new, self._news_running or self._wish_running)
 
     def show_notifications(self):
-        self.notif.set_items(self.lib_news, self.seen.is_new, self._news_running)
+        self.notif.set_items(self._all_notifs(), self.seen.is_new, self._news_running or self._wish_running)
         pos = self.btn_bell.mapToGlobal(self.btn_bell.rect().bottomRight())
         self.notif.move(pos.x() - self.notif.width(), pos.y() + 6)
         self.notif.show()
 
     def _open_news_item(self, item):
-        """Bấm một thông báo: chọn game đó trong bảng và hiện tin của nó."""
-        r = self._row_of(item.appid)
-        if r < 0:
-            self._reset_filters()
-            r = self._row_of(item.appid)
-        if r >= 0:
-            self.list.selectRow(r)
-            self.list.scrollToItem(self.list.item(r, 0))
+        """Bấm một thông báo: mở game đó (trong thư viện, hoặc trong wishlist nếu là tin giảm giá)."""
         self.seen.mark_seen(item.appid, item.date)
+        if "sale" in item.tags:
+            self.tab_wish.setChecked(True); self._switch_tab(1)
+            for r in range(self.wlist.rowCount()):
+                if self.wlist.item(r, 0).data(Qt.UserRole).appid == item.gid:
+                    self.wlist.selectRow(r); self.wlist.scrollToItem(self.wlist.item(r, 0))
+                    break
+        else:
+            self.tab_lib.setChecked(True); self._switch_tab(0)
+            r = self._row_of(item.appid)
+            if r < 0:
+                self._reset_filters()
+                r = self._row_of(item.appid)
+            if r >= 0:
+                self.list.selectRow(r)
+                self.list.scrollToItem(self.list.item(r, 0))
         self._update_bell()
 
     def _mark_all_news(self):
-        self.seen.mark_all(self.lib_news)
+        self.seen.mark_all(self._all_notifs())
         self._update_bell()
 
+    # ------------------------------------------------------------ wishlist Steam
+    def _build_wish_page(self) -> QWidget:
+        page = QWidget(); lay = QVBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(10)
+        top = QHBoxLayout()
+        self.wish_info = QLabel(""); self.wish_info.setObjectName("muted"); self.wish_info.setWordWrap(True)
+        self.btn_wish_reload = QPushButton("⟳  Kiểm tra giá"); self.btn_wish_reload.setObjectName("ghost")
+        self.btn_wish_reload.setCursor(Qt.PointingHandCursor)
+        self.btn_wish_reload.clicked.connect(lambda: self.refresh_wishlist(force=True))
+        top.addWidget(self.wish_info, 1); top.addStretch(0); top.addWidget(self.btn_wish_reload, 0, Qt.AlignRight)
+        sp = QSizePolicy(QSizePolicy.Expanding, QSizePolicy.Preferred)
+        sp.setRetainSizeWhenHidden(True)          # ẩn dòng ghi chú thì nút "Kiểm tra giá" vẫn nằm bên phải
+        self.wish_info.setSizePolicy(sp)
+        lay.addLayout(top)
+        t = GameTable(0, 5)
+        t.setHorizontalHeaderLabels(["Game", "Giảm", "Giá hiện tại", "Giảm thấp nhất", "Hết giảm"])
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SingleSelection)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setWordWrap(False); t.setShowGrid(True); t.setFocusPolicy(Qt.NoFocus)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        hh = t.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for c, wd in ((1, 90), (2, 150), (3, 170), (4, 120)):
+            hh.setSectionResizeMode(c, QHeaderView.Fixed); t.setColumnWidth(c, wd)
+        hh.setDefaultAlignment(Qt.AlignCenter); hh.setHighlightSections(False)
+        vh = t.verticalHeader()
+        vh.setVisible(True); vh.setDefaultAlignment(Qt.AlignCenter); vh.setFixedWidth(46)
+        vh.setSectionResizeMode(QHeaderView.Fixed); vh.setDefaultSectionSize(44)
+        t.setItemDelegate(RowDelegate(t))
+        t.set_corner_text("STT")
+        t.itemSelectionChanged.connect(self._select_wish)
+        self.wlist = t
+        lay.addWidget(t, 1)
+        return page
+
+    def _switch_tab(self, i: int):
+        self.left_stack.setCurrentIndex(i)
+        if i == 0:
+            self._shown_key = None
+            self._select(self.list.currentRow())
+        else:
+            self._select_wish()
+
+    def refresh_wishlist(self, force: bool = False):
+        if self._wish_running:
+            return
+        root = find_steam_root(self.s.custom_steam_path)
+        user = current_user(root) if root else None
+        if not user or not user.steamid64:
+            self._wish_error = "Không tìm thấy tài khoản Steam trên máy."
+            self._render_wish()
+            return
+        self._wish_running = True
+        self.task_start("wish", "Đang kiểm tra giá trong wishlist", 0)
+        sid = user.steamid64
+
+        def work():
+            try:
+                items, alerts = steam_wishlist.load_wishlist(
+                    sid, history=self.prices, progress=lambda d, t: self.task_progress.emit("wish", d, t))
+                self.wish_done.emit(items, alerts, "")
+            except (RuntimeError, TypeError):
+                pass
+            except Exception as e:
+                try:
+                    self.wish_done.emit([], [], str(e))
+                except (RuntimeError, TypeError):
+                    pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_wishlist(self, items, alerts, error: str):
+        self._wish_running = False
+        self.task_end("wish")
+        self._wish_error = error
+        if not error:
+            self.wish = items
+        self._render_wish()
+        self._update_bell()
+        if alerts:
+            names = ", ".join(f"{a.name} -{a.discount}%" for a in alerts[:3])
+            self.toast(f"🏷 {len(alerts)} game trong wishlist đang giảm giá: {names}"
+                       + (" ..." if len(alerts) > 3 else ""), "ok")
+
+    def _render_wish(self):
+        # chỉ hiện dòng chữ khi có vấn đề (lỗi mạng, wishlist riêng tư)
+        if self._wish_error:
+            self.wish_info.setText("Không tải được wishlist, kiểm tra kết nối mạng rồi bấm “Kiểm tra giá”.")
+        elif not self.wish:
+            self.wish_info.setText("Wishlist trống hoặc đang để riêng tư (hồ sơ Steam → Quyền riêng tư → "
+                                   "Chi tiết game: Công khai).")
+        else:
+            self.wish_info.setText("")
+        self.wish_info.setVisible(bool(self.wish_info.text()))
+        keep = self._current_wish()
+        t = self.wlist
+        t.blockSignals(True)
+        t.setRowCount(0)
+        bold = QFont(t.font()); bold.setBold(True); bold.setPointSizeF(10.5)
+        for w in self.wish:
+            r = t.rowCount(); t.insertRow(r)
+            name = QTableWidgetItem(w.name or f"App {w.appid}"); name.setData(Qt.UserRole, w)
+            pct = QTableWidgetItem(f"-{w.discount}%" if w.on_sale else "—")
+            if w.on_sale:
+                pct.setForeground(QBrush(QColor(theme.GREEN))); pct.setFont(bold)
+            price = QTableWidgetItem("Sắp phát hành" if w.coming_soon and not w.final
+                                     else "Miễn phí" if w.is_free else (w.final_fmt or "—"))
+            price.setFont(bold)
+            if w.on_sale:
+                price.setForeground(QBrush(QColor(theme.GREEN)))
+                price.setToolTip(f"Giá gốc {w.original_fmt}")
+            low = QTableWidgetItem(f"{w.low_fmt}  (-{w.low_pct}%)" if w.low_pct else "—")
+            if w.low_pct:
+                low.setForeground(QBrush(QColor(theme.GREEN if w.at_lowest else theme.GOLD)))
+            end = QTableWidgetItem(time.strftime("%d/%m", time.localtime(w.discount_end))
+                                   if w.on_sale and w.discount_end else "—")
+            for c, it in enumerate((name, pct, price, low, end)):
+                if c:
+                    it.setTextAlignment(Qt.AlignCenter)
+                t.setItem(r, c, it)
+            if keep and keep.appid == w.appid:
+                t.selectRow(r)
+        t.blockSignals(False)
+        if self.left_stack.currentIndex() == 1:
+            self._select_wish()
+
+    def _current_wish(self):
+        r = self.wlist.currentRow()
+        it = self.wlist.item(r, 0) if r >= 0 else None
+        return it.data(Qt.UserRole) if it else None
+
+    def _select_wish(self):
+        if self.left_stack.currentIndex() != 1:
+            return
+        w = self._current_wish()
+        if not w:
+            self.stack.setCurrentIndex(0)
+            return
+        self.wish_detail.set_item(w, self.prices.first_seen())
+        if self.stack.currentIndex() != 2:
+            self.stack.setCurrentIndex(2)
+        fade_in(self.wish_detail, 220)
+        sale = f"sale:{w.appid}"
+        if w.on_sale and self.seen.is_new(steam_news.NewsItem(sale, w.appid, "", "", w.sale_since or 0)):
+            self.seen.mark_seen(sale, w.sale_since)
+            self._update_bell()
+
     def check_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Chọn file Việt hóa đã tải về", "",
-                                              "File Việt hóa (*.zip *.rar *.7z *.exe *.msi *.pak *.dll);;Mọi file (*)")
-        if not path:
-            return
-        url, ok = QInputDialog.getText(self, "Nguồn tải (không bắt buộc)",
-                                       "Dán link trang bạn đã tải file này (để kiểm tra độ uy tín của nguồn):")
-        if not ok:
-            return
-        self.log(f"Đang kiểm tra {Path(path).name}...")
-
-        def job(wk):
-            return safety.scan_file(Path(path), url.strip(), self.s.virustotal_api_key)
-
-        def done(rep):
-            self.log(f"Kiểm tra {rep.path.name}: {safety.LEVEL_TEXT[rep.level]}")
-            self.bar_text.setText("")
-            self.toast(f"{rep.path.name}: {safety.LEVEL_TEXT[rep.level]}",
-                       {safety.SAFE: "ok", safety.CAUTION: "warn", safety.DANGER: "error"}[rep.level])
-            box = QMessageBox(LEVEL_ICON[rep.level], "Kết quả kiểm tra file", rep.text(), QMessageBox.Ok, self)
-            box.exec()
-
-        self._run(job, done, f"Đang quét virus {Path(path).name}...")
+        """Mở hộp kiểm tra file: dán đường dẫn (hoặc kéo thả file) rồi quét."""
+        from gui.checkfile import CheckFileDialog
+        dlg = CheckFileDialog(self.s.virustotal_api_key, self)
+        dlg.finished_scan.connect(lambda rep, err: rep and self.log(
+            f"Kiểm tra {rep.path.name}: {safety.LEVEL_TEXT[rep.level]}"))
+        dlg.exec()
 
     def add_manual(self):
         d = QFileDialog.getExistingDirectory(self, "Chọn thư mục cài game")
@@ -1077,7 +1267,32 @@ class MainWindow(QMainWindow):
             save_settings(self.s)
             self.log("Đã lưu cài đặt.")
             self.toast("Đã lưu cài đặt.", "ok")
+            if self.overlay:
+                self.overlay.helper = None             # đổi model / key: tạo lại khi hỏi lần sau
+            self._setup_hotkey()
             self.load_games()
+
+    # ------------------------------------------------------------ trợ lý chơi game (cửa sổ nổi trên game)
+    def _get_overlay(self):
+        if self.overlay is None:
+            from gui.overlay import HelperOverlay
+            self.overlay = HelperOverlay(self.s, games=lambda: self.games)
+        return self.overlay
+
+    def open_helper(self):
+        ov = self._get_overlay()
+        ov.summon(from_hotkey=False)
+
+    def _setup_hotkey(self):
+        from gui.overlay import GlobalHotkey
+        if self.hotkey is None:
+            self.hotkey = GlobalHotkey()
+            self.hotkey.activated.connect(lambda: self._get_overlay().toggle())
+        if self.s.helper_hotkey:
+            if not self.hotkey.register():
+                self.log("Không đăng ký được phím tắt Ctrl+Shift+G (có thể app khác đang dùng).")
+        else:
+            self.hotkey.unregister()
 
     # ------------------------------------------------------------ chạy nền
     def log(self, msg: str):
@@ -1094,8 +1309,8 @@ class MainWindow(QMainWindow):
 
     def _busy(self, busy: bool):
         has = self.current() is not None
-        for b in (self.btn_go, self.btn_start, self.btn_gloss, self.btn_drop, self.btn_restore, self.btn_reapply,
-                  self.btn_font, self.btn_force_ai):
+        for b in (self.btn_go, self.btn_start, self.btn_gloss, self.btn_drop, self.btn_compare, self.btn_restore, self.btn_reapply,
+                  self.btn_font):
             b.setEnabled(has and not busy)
         self.font_picker.setEnabled(not busy)
         self.btn_cancel.setEnabled(busy)
@@ -1234,6 +1449,22 @@ class MainWindow(QMainWindow):
         self.plan_box.show()
         fade_in(self.plan_box, 300)
         self.toast(f"Quét xong: {len(units):,} dòng, chi phí dự kiến ~${e.usd:.2f}.", "ok")
+
+    def compare_models(self):
+        pl, plan = self.pipeline, self._plan
+        if not pl or not plan or not plan.batches:
+            return
+        if not self.s.resolved_api_key():
+            QMessageBox.information(self, "Thiếu API key", "Hãy nhập Claude API key trong phần Cài đặt trước.")
+            return
+        from gui.compare_dialog import CompareDialog
+        dlg = CompareDialog(pl, plan, self)
+        if dlg.exec() and dlg.chosen:
+            m = dlg.chosen.model
+            self.s.model_short = self.s.model_long = m           # lưu lựa chọn cho các lần dịch sau
+            save_settings(self.s)
+            self._show_plan((pl, plan, self._game_fonts))
+            self.toast(f"Đã chọn {dlg.chosen.label} cho cả game: dự kiến ~${plan.estimate.usd:.2f}.", "ok")
 
     def begin_translation(self):
         pl, plan = self.pipeline, self._plan
@@ -1438,12 +1669,7 @@ class MainWindow(QMainWindow):
 
 
 def main():
-    if sys.platform == "win32":
-        try:  # để thanh taskbar hiện biểu tượng của app thay vì biểu tượng Python
-            import ctypes
-            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GameVietsub.App")
-        except Exception:
-            pass
+    shortcut.set_app_id()   # thanh taskbar hiện logo của app thay vì biểu tượng Python
     app = QApplication(sys.argv)
     app.setApplicationName("GameVietsub")
     app.setStyle("Fusion")
@@ -1452,6 +1678,7 @@ def main():
     w = MainWindow()
     w.show()
     fade_in(w.centralWidget(), 350)
+    QTimer.singleShot(1500, shortcut.upgrade_existing_shortcut)   # lối tắt cũ: cập nhật logo
     if not shortcut.shortcut_exists():
         QTimer.singleShot(1200, lambda: w.toast("Mẹo: bấm \"🖥 Lối tắt Desktop\" để mở app nhanh từ màn hình "
                                                 "Desktop.", "info"))

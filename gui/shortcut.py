@@ -27,19 +27,37 @@ def desktop_dir() -> Path:
     return Path.home() / "Desktop"
 
 
-def write_ico(path: Path, sizes=(16, 24, 32, 48, 64, 128, 256)) -> Path:
-    """Ghi file .ico nhiều kích thước (mỗi kích thước là một ảnh PNG) từ biểu tượng vẽ bằng Qt."""
+ICON_VERSION = 2          # tăng khi đổi logo: tên file mới buộc Windows bỏ ảnh cũ trong bộ nhớ đệm
+
+
+def _bmp_frame(img) -> bytes:
+    """Một khung ảnh .ico dạng bitmap 32-bit (BGRA, dòng dưới lên trên) - mọi phần của Windows đều đọc được."""
+    from PySide6.QtGui import QImage
+    img = img.convertToFormat(QImage.Format_ARGB32)          # trên máy little-endian: B, G, R, A
+    n = img.width()
+    rows = [bytes(img.constBits())[y * img.bytesPerLine(): y * img.bytesPerLine() + n * 4] for y in range(n)]
+    head = struct.pack("<IiiHHIIiiII", 40, n, n * 2, 1, 32, 0, n * n * 4, 0, 0, 0, 0)
+    mask = b"\0" * (((n + 31) // 32) * 4 * n)                # độ trong suốt đã nằm trong kênh alpha
+    return head + b"".join(reversed(rows)) + mask
+
+
+def write_ico(path: Path, sizes=(16, 20, 24, 32, 40, 48, 64, 96, 128, 256)) -> Path:
+    """Ghi file .ico nhiều kích thước từ biểu tượng vẽ bằng Qt: cỡ nhỏ dạng bitmap, cỡ 256 dạng PNG."""
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice
     from .widgets import paint_logo
-    pngs = []
+    frames = []
     for n in sizes:
-        ba = QByteArray(); buf = QBuffer(ba); buf.open(QIODevice.WriteOnly)
-        paint_logo(n).save(buf, "PNG")
-        pngs.append((n, bytes(ba)))
-    head = struct.pack("<HHH", 0, 1, len(pngs))
-    offset = 6 + 16 * len(pngs)
+        pm = paint_logo(n)
+        if n >= 256:
+            ba = QByteArray(); buf = QBuffer(ba); buf.open(QIODevice.WriteOnly)
+            pm.save(buf, "PNG")
+            frames.append((n, bytes(ba)))
+        else:
+            frames.append((n, _bmp_frame(pm.toImage())))
+    head = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
     entries, blobs = b"", b""
-    for n, data in pngs:
+    for n, data in frames:
         entries += struct.pack("<BBBBHHII", n % 256, n % 256, 0, 0, 1, 32, len(data), offset)
         offset += len(data)
         blobs += data
@@ -49,10 +67,36 @@ def write_ico(path: Path, sizes=(16, 24, 32, 48, 64, 128, 256)) -> Path:
 
 
 def icon_path() -> Path:
-    p = data_dir() / "GameVietsub.ico"
-    if not p.exists():
+    p = data_dir() / f"GameVietsub-{ICON_VERSION}.ico"
+    if not p.exists() or p.stat().st_size < 1000:
         write_ico(p)
+        for old in data_dir().glob("GameVietsub*.ico"):      # dọn file biểu tượng cũ
+            if old != p:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
     return p
+
+
+def refresh_shell_icons():
+    """Báo cho Windows Explorer vẽ lại biểu tượng (không cần khởi động lại máy)."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SHChangeNotify(0x08000000, 0x0000, None, None)   # SHCNE_ASSOCCHANGED
+        except Exception:
+            pass
+
+
+def set_app_id():
+    """Đặt mã ứng dụng riêng để thanh taskbar hiện logo GameVietsub thay vì biểu tượng Python."""
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("GameVietsub.App")
+        except Exception:
+            pass
 
 
 def launch_target() -> tuple[str, str, str]:
@@ -80,6 +124,7 @@ def create_desktop_shortcut(folder: Path | None = None, run=subprocess.run) -> P
                 env=env, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode != 0 or (run is subprocess.run and not lnk.exists()):
             raise OSError((r.stderr or r.stdout or "không tạo được lối tắt").strip()[:300])
+        refresh_shell_icons()
         return lnk
     # Linux: file .desktop; macOS: tạo script .command
     png = data_dir() / "GameVietsub.png"
@@ -100,3 +145,16 @@ def create_desktop_shortcut(folder: Path | None = None, run=subprocess.run) -> P
 def shortcut_exists(folder: Path | None = None) -> bool:
     folder = Path(folder) if folder else desktop_dir()
     return any((folder / f"{SHORTCUT_NAME}{ext}").exists() for ext in (".lnk", ".desktop", ".command"))
+
+
+def upgrade_existing_shortcut() -> bool:
+    """Lối tắt tạo bởi bản cũ (biểu tượng cũ) thì tạo lại cho đúng logo mới. Trả về True nếu đã làm mới."""
+    if sys.platform != "win32" or not shortcut_exists():
+        return False
+    if (data_dir() / f"GameVietsub-{ICON_VERSION}.ico").exists():
+        return False
+    try:
+        create_desktop_shortcut()
+        return True
+    except Exception:
+        return False

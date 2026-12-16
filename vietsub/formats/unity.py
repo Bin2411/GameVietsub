@@ -61,6 +61,49 @@ def _load(path: Path):
     return UnityPy.load(str(path))
 
 
+@lru_cache(maxsize=4)
+def _generator_for(game_root: Path, version: str):
+    """Game Unity xóa sơ đồ dữ liệu (typetree) của MonoBehaviour (vd. bảng I2 Localization): dựng lại sơ đồ từ
+    code của game (Managed/*.dll hoặc GameAssembly.dll + global-metadata.dat). Cần gói TypeTreeGeneratorAPI."""
+    try:
+        from UnityPy.helpers.TypeTreeGenerator import TypeTreeGenerator
+
+        class _Fixed(TypeTreeGenerator):
+            def get_nodes(self, assembly, fullname):
+                return fix_string_arrays(super().get_nodes(assembly, fullname))
+
+        gen = _Fixed(version)
+        gen.load_local_game(str(game_root))
+        return gen
+    except Exception:
+        return None
+
+
+def fix_string_arrays(nodes: list) -> list:
+    """TypeTreeGeneratorAPI ghi kiểu "string" cho cả trường string[] (vd. I2 TermData.Languages); UnityPy coi
+    "string" là một chuỗi nên đọc lệch dữ liệu. Trường "string" mà phần tử mảng không phải char -> "vector"."""
+    for i, n in enumerate(nodes):
+        if n.m_Type == "string" and i + 3 < len(nodes):
+            arr, data = nodes[i + 1], nodes[i + 3]
+            if arr.m_Level == n.m_Level + 1 and data.m_Level == n.m_Level + 2 and data.m_Type != "char":
+                n.m_Type = "vector"
+    return nodes
+
+
+def _attach_generator(env, path: Path) -> bool:
+    if getattr(env, "typetree_generator", None) is not None:
+        return True
+    data_dir = _data_dir(path)
+    ver = data_dir and _unity_version_in(data_dir)
+    if not ver:
+        return False
+    gen = _generator_for(data_dir.parent, ver)
+    if gen is None:
+        return False
+    env.typetree_generator = gen
+    return True
+
+
 def _save_env(env, path: Path) -> None:
     from UnityPy.files import BundleFile
 
@@ -200,9 +243,17 @@ class UnityAssetsHandler(Handler):
                 try:
                     if obj.peek_name() != "I2Languages":
                         continue
-                    tree = obj.read_typetree()
                 except Exception:
                     continue
+                try:
+                    tree = obj.read_typetree()
+                except Exception:
+                    if not _attach_generator(env, path):   # sơ đồ bị xóa: dựng lại từ code game rồi đọc lại
+                        continue
+                    try:
+                        tree = obj.read_typetree()
+                    except Exception:
+                        continue
                 yield ("i2", obj, tree, "I2Languages", None, None, None)
 
     @staticmethod

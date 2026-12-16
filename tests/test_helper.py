@@ -1,0 +1,158 @@
+"""Trợ lý chơi game: gọi AI (giả lập, không tốn tiền), lịch sử chỉ nối thêm, ảnh, cửa sổ chat nổi."""
+import os
+import time
+from pathlib import Path
+from types import SimpleNamespace as NS
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+import pytest
+
+from vietsub.config import Settings
+from vietsub.helper import GameHelper, user_content
+
+
+def msg(text, stop="end_turn", searches=0):
+    return NS(content=[NS(type="text", text=text)], stop_reason=stop, model="claude-opus-5-5", container=None,
+              usage=NS(input_tokens=1000, output_tokens=200, cache_creation_input_tokens=0,
+                       cache_read_input_tokens=0, server_tool_use=NS(web_search_requests=searches)))
+
+
+class FakeStream:
+    def __init__(self, m):
+        self.m = m
+        self.text_stream = iter([b.text for b in m.content])
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def get_final_message(self):
+        return self.m
+
+
+class FakeClient:
+    def __init__(self, replies, fail_fallback=False):
+        self.replies = list(replies)
+        self.calls = []
+        self.fail_fallback = fail_fallback
+        self.beta = NS(messages=NS(stream=self._beta_stream))
+        self.messages = NS(stream=self._stream)
+
+    def _beta_stream(self, **kw):
+        if self.fail_fallback:
+            import anthropic
+            import httpx2
+            req = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+            raise anthropic.BadRequestError("fallbacks not supported", response=httpx2.Response(400, request=req),
+                                            body=None)
+        return self._stream(**kw)
+
+    def _stream(self, **kw):
+        # chụp lại lịch sử lúc gọi (danh sách sẽ được nối thêm sau đó)
+        self.calls.append({**kw, "messages": list(kw["messages"])})
+        return FakeStream(self.replies.pop(0))
+
+
+def test_user_content_puts_images_first_and_names_game():
+    c = user_content("mở cửa thế nào?", [b"jpg"], "Hollow Knight", first=True)
+    assert c[0]["type"] == "image" and c[0]["source"]["media_type"] == "image/jpeg"
+    assert c[-1]["text"].startswith("[Game đang chơi: Hollow Knight]")
+    assert "màn hình game" in user_content("", [b"x"], "G")[-1]["text"]
+
+
+def test_ask_streams_resumes_pause_and_keeps_history_append_only():
+    fc = FakeClient([msg("Đang tra...", stop="pause_turn", searches=1), msg("Đi sang trái rồi nhảy."),
+                     msg("Dùng chìa khóa vàng.")])
+    h = GameHelper(Settings(), client=fc)
+    got = []
+    rep = h.ask("kẹt ở đây", [b"img"], "Hollow Knight", on_text=got.append)
+    assert "Đi sang trái" in rep.text and rep.searches == 1 and rep.usd > 0.01   # có tiền tra web
+    assert got == ["Đang tra...", "Đi sang trái rồi nhảy."]
+    assert len(fc.calls) == 2                                 # pause_turn: gửi tiếp, không thêm lượt user
+    req = fc.calls[0]
+    assert req["model"] == "claude-opus-5-5" and req["output_config"] == {"effort": "low"}
+    assert req["tools"][0]["type"] == "web_search_20260318" and req["cache_control"] == {"type": "ephemeral"}
+    assert "thinking" not in req                              # Opus 5.5: không gửi tham số suy nghĩ
+    before = list(h.messages)
+    h.ask("còn cửa thứ hai?")
+    assert h.messages[:len(before)] == before                 # lượt trước giữ nguyên (cache, preserved thinking)
+    assert h.turns == 2 and h.messages[-1]["role"] == "assistant"
+
+
+def test_failed_request_drops_unanswered_turn_and_fallback_off():
+    fc = FakeClient([], fail_fallback=False)
+    h = GameHelper(Settings(), client=fc)
+    with pytest.raises(IndexError):
+        h.ask("a")
+    assert h.messages == []
+    fc2 = FakeClient([msg("ok")], fail_fallback=True)
+    h2 = GameHelper(Settings(), client=fc2)
+    assert h2.ask("b").text == "ok" and h2._fallbacks_ok is False
+
+
+def test_game_for_exe(tmp_path):
+    from gui.winapi import game_for_exe
+    a = tmp_path / "common" / "Game"; (a / "bin").mkdir(parents=True)
+    g = NS(name="Game", path=a)
+    other = NS(name="Khác", path=tmp_path / "common" / "Other")
+    assert game_for_exe(a / "bin" / "game.exe", [other, g]) is g
+    assert game_for_exe(tmp_path / "x.exe", [g]) is None
+
+
+def test_to_jpeg_downscales():
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+    QApplication.instance() or QApplication([])
+    from gui.overlay import to_jpeg
+    img = QImage(3840, 2160, QImage.Format_RGB32); img.fill(QColor("#336699"))
+    data = to_jpeg(img)
+    out = QImage.fromData(data)
+    assert data[:2] == b"\xff\xd8" and max(out.width(), out.height()) == 1568
+
+
+def test_overlay_send_and_new_chat(tmp_path):
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtTest import QTest
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from gui.overlay import HelperOverlay
+    fc = FakeClient([msg("**Gợi ý:** đi lối bên phải.")])
+    ov = HelperOverlay(Settings(), helper_factory=lambda: GameHelper(Settings(), client=fc))
+    ov.game_name = "Hollow Knight"
+    img = QImage(800, 450, QImage.Format_RGB32); img.fill(QColor("#224466"))
+    ov._attach(img)
+    assert len(ov.pending) == 1 and not ov.attach_box.isHidden()
+    ov.input.setPlainText("đi đường nào?")
+    QTest.keyClick(ov.input, Qt.Key_Return)                   # Enter = gửi
+    t0 = time.time()
+    while ov._busy and time.time() - t0 < 5:
+        app.processEvents()
+    assert not ov._busy and ov.pending == [] and ov.input.toPlainText() == ""
+    assert "đi lối bên phải" in ov._bubble.label.text() and "₫" in ov._bubble.meta.text()
+    first = fc.calls[0]["messages"][0]["content"]
+    assert first[0]["type"] == "image" and "[Game đang chơi: Hollow Knight]" in first[-1]["text"]
+    ov.new_chat()
+    assert ov.helper.turns == 0 and ov.msgs.count() == 2      # lời chào + khoảng trống
+    ov.close()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="phím tắt toàn cục chỉ có trên Windows")
+def test_global_hotkey_message():
+    import ctypes
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    if app.platformName() != "windows":
+        pytest.skip("chế độ offscreen không có cửa sổ Windows thật")
+    from gui.overlay import GlobalHotkey
+    hk = GlobalHotkey()
+    hits = []
+    hk.activated.connect(lambda: hits.append(1))
+    ctypes.windll.user32.PostMessageW(int(hk.winId()), 0x0312, hk.hid, 0)   # WM_HOTKEY giả, không bấm phím thật
+    t0 = time.time()
+    while not hits and time.time() - t0 < 3:
+        app.processEvents()
+    assert hits == [1]

@@ -267,7 +267,10 @@ class Achievement:
     icon_gray: str = ""     # URL ảnh xám (chưa đạt)
 
 
-ICON_URL = "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{appid}/{file}"
+# Steam đã chuyển ảnh thành tựu sang đường dẫn mới; đường cũ (cdn.akamai.../steamcommunity) trả 404 với game mới
+ICON_URL = "https://shared.akamai.steamstatic.com/community_assets/images/apps/{appid}/{file}"
+ICON_URL_FALLBACKS = ("https://shared.fastly.steamstatic.com/community_assets/images/apps/{appid}/{file}",
+                      "https://cdn.akamai.steamstatic.com/steamcommunity/public/images/apps/{appid}/{file}")
 
 
 def _loc(d, lang: str) -> str:

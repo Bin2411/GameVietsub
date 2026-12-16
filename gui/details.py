@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import hashlib
+import re
 import threading
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -16,7 +18,8 @@ from vietsub.fonts import font_family_name, missing_glyphs, system_vietnamese_fo
 
 from vietsub.paths import data_dir
 from vietsub.placeholders import strip_vietnamese_diacritics
-from vietsub.steam import Achievement
+from vietsub.wishlist import fmt_vnd
+from vietsub.steam import ICON_URL, ICON_URL_FALLBACKS, Achievement
 
 from . import theme
 
@@ -84,7 +87,8 @@ class ImageLoader(QObject):
             return None
         if url in self._mem:
             return self._mem[url]
-        f = self.cache / (hashlib.sha1(url.encode()).hexdigest()[:20] + Path(url).suffix)
+        ext = Path(urllib.parse.urlparse(url).path).suffix[:5]   # bỏ phần "?t=..." của đường dẫn
+        f = self.cache / (hashlib.sha1(url.encode()).hexdigest()[:20] + ext)
         if f.exists():
             pm = QPixmap(str(f))
             if not pm.isNull():
@@ -95,16 +99,39 @@ class ImageLoader(QObject):
             threading.Thread(target=self._fetch, args=(url, f), daemon=True).start()
         return None
 
+    @staticmethod
+    def _candidates(url: str) -> list[str]:
+        """Đường dẫn chính và các máy chủ ảnh dự phòng của Steam."""
+        out = [url]
+        m = re.search(r"/apps/(\d+)/([^/]+)$", url)
+        if m and ("steamstatic.com" in url or "akamaihd.net" in url):
+            for tpl in (ICON_URL, *ICON_URL_FALLBACKS):
+                u = tpl.format(appid=m.group(1), file=m.group(2))
+                if u not in out:
+                    out.append(u)
+        return out
+
     def _fetch(self, url: str, f: Path):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "GameVietsub"})
-            with urllib.request.urlopen(req, timeout=15) as r:
-                f.write_bytes(r.read())
-            self._raw.done.emit(url, str(f))
-        except Exception:
+            for u in self._candidates(url):
+                try:
+                    req = urllib.request.Request(u, headers={"User-Agent": "GameVietsub"})
+                    with urllib.request.urlopen(req, timeout=15) as r:
+                        data = r.read()
+                except Exception:
+                    continue
+                if data:
+                    f.write_bytes(data)
+                    self._raw.done.emit(url, str(f))
+                    return
+            self._raw.done.emit(url, "")          # không tải được: cho phép thử lại lần sau
+        except RuntimeError:
             pass
 
     def _on_raw(self, url: str, path: str):
+        self._loading.discard(url)
+        if not path:
+            return
         pm = QPixmap(path)
         if not pm.isNull():
             self._mem[url] = pm
@@ -140,6 +167,14 @@ class HeroBanner(QWidget):
             self.hero = None
         if self.logo is not None and self.logo.isNull():
             self.logo = None
+        self._fit()
+        self._anim.stop(); self._anim.start()
+
+    def set_pixmap(self, title: str, pm: QPixmap | None):
+        """Dùng ảnh đã tải sẵn (vd. ảnh cửa hàng của game trong wishlist)."""
+        self.title = title
+        self.hero = pm if pm is not None and not pm.isNull() else None
+        self.logo = None
         self._fit()
         self._anim.stop(); self._anim.start()
 
@@ -210,7 +245,29 @@ class StatTile(QFrame):
         self.value.setStyleSheet(f"font-size: 12pt; font-weight: 700; color: {color or theme.TEXT};")
 
 
-def stat_grid(tiles: list[StatTile], cols: int) -> QGridLayout:
+class PriceTile(QFrame):
+    """Ô giá trong phần so sánh: giá in đậm, % giảm bên cạnh, nhãn ở dưới."""
+
+    def __init__(self, label: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("tile")
+        self.setStyleSheet(f"QFrame#tile {{ background: {theme.SURFACE_2}; border-radius: 10px; }}")
+        lay = QVBoxLayout(self); lay.setContentsMargins(12, 10, 12, 10); lay.setSpacing(3)
+        row = QHBoxLayout(); row.setSpacing(8)
+        self.value = QLabel("—"); self.pct = QLabel("")
+        row.addWidget(self.value); row.addWidget(self.pct); row.addStretch(1)
+        cap = QLabel(label); cap.setStyleSheet(f"color: {theme.MUTED}; font-size: 9pt; font-weight: 700;")
+        lay.addLayout(row); lay.addWidget(cap)
+
+    def set(self, text: str, pct: str = "", color: str | None = None):
+        self.value.setText(text)
+        self.value.setStyleSheet(f"font-size: 13pt; font-weight: 800; color: {color or theme.TEXT};")
+        self.pct.setText(pct); self.pct.setVisible(bool(pct))
+        self.pct.setStyleSheet(f"background: {color or theme.GREEN}; color: #0b0f14; font-size: 9pt;"
+                               " font-weight: 800; border-radius: 5px; padding: 1px 6px;")
+
+
+def stat_grid(tiles: list, cols: int) -> QGridLayout:
     g = QGridLayout(); g.setSpacing(8)
     for i, t in enumerate(tiles):
         g.addWidget(t, i // cols, i % cols)
@@ -459,7 +516,9 @@ class NewsRow(QFrame):
             top.addWidget(g)
         if is_new:
             top.addWidget(_mini_pill("MỚI", theme.ACCENT))
-        if item.is_patch:
+        if "sale" in item.tags:
+            top.addWidget(_mini_pill("Giảm giá", theme.GOLD))
+        elif item.is_patch:
             top.addWidget(_mini_pill("Bản vá", theme.GREEN))
         top.addStretch(1)
         when = QLabel(fmt_ago(item.date) if item.date else ""); when.setStyleSheet(f"color: {theme.MUTED}; font-size: 8.5pt;")
@@ -492,7 +551,7 @@ class NotificationPanel(QFrame):
         self.setFixedWidth(460)
         lay = QVBoxLayout(self); lay.setContentsMargins(12, 12, 12, 12); lay.setSpacing(8)
         head = QHBoxLayout()
-        t = QLabel("Thông báo cập nhật"); t.setStyleSheet("font-size: 12pt; font-weight: 700;")
+        t = QLabel("Thông báo"); t.setStyleSheet("font-size: 12pt; font-weight: 700;")
         from PySide6.QtWidgets import QPushButton
         self.btn_all = QPushButton("Đánh dấu đã đọc"); self.btn_all.setObjectName("ghost")
         self.btn_all.setCursor(Qt.PointingHandCursor); self.btn_all.clicked.connect(self.mark_all.emit)
@@ -514,11 +573,11 @@ class NotificationPanel(QFrame):
         n_new = sum(1 for i in items if is_new(i))
         self.btn_all.setEnabled(bool(n_new))
         if loading and not items:
-            self.sub.setText("Đang tải tin cập nhật của các game...")
+            self.sub.setText("Đang tải tin cập nhật và giá của các game...")
         elif not items:
-            self.sub.setText("Chưa có tin cập nhật nào trong 30 ngày qua.")
+            self.sub.setText("Chưa có tin cập nhật hay đợt giảm giá nào.")
         else:
-            self.sub.setText(f"{n_new} tin mới · {len(items)} tin trong 30 ngày qua")
+            self.sub.setText(f"{n_new} tin mới · {len(items)} tin (giảm giá trong wishlist và tin cập nhật 30 ngày qua)")
         for i in items:
             row = NewsRow(i, is_new(i), show_game=True)
             row.clicked.connect(self._pick)
@@ -528,3 +587,100 @@ class NotificationPanel(QFrame):
     def _pick(self, item):
         self.hide()
         self.open_item.emit(item)
+
+
+# ---------------------------------------------------------------- chi tiết game trong wishlist
+
+class WishDetail(QWidget):
+    """Ảnh, giá hiện tại, % giảm, hạn giảm, so với giá thấp nhất app từng ghi nhận; nút mở Steam / SteamDB."""
+
+    def __init__(self, loader: ImageLoader, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QPushButton
+        self.loader = loader
+        self.item = None
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 6, 0); lay.setSpacing(12)
+        self.banner = HeroBanner()
+        lay.addWidget(self.banner)
+        card = QFrame(); card.setObjectName("card")
+        cl = QVBoxLayout(card); cl.setContentsMargins(16, 12, 16, 14); cl.setSpacing(8)
+        self.title = QLabel(""); self.title.setObjectName("gameTitle"); self.title.setWordWrap(True)
+        prow = QHBoxLayout(); prow.setSpacing(12)
+        self.pct = QLabel(""); self.pct.setAlignment(Qt.AlignCenter)
+        self.pct.setStyleSheet(f"background: {theme.GREEN}; color: #08130a; font-size: 16pt; font-weight: 800;"
+                               " border-radius: 8px; padding: 4px 12px;")
+        pcol = QVBoxLayout(); pcol.setSpacing(0)
+        self.orig = QLabel(""); self.orig.setStyleSheet(f"color: {theme.MUTED}; text-decoration: line-through;")
+        self.final = QLabel(""); self.final.setStyleSheet("font-size: 20pt; font-weight: 800;")
+        pcol.addWidget(self.orig); pcol.addWidget(self.final)
+        prow.addWidget(self.pct); prow.addLayout(pcol); prow.addStretch(1)
+        self.ends = QLabel(""); self.ends.setStyleSheet(f"color: {theme.GOLD}; font-weight: 600;")
+        cl.addWidget(self.title); cl.addLayout(prow); cl.addWidget(self.ends)
+        lay.addWidget(card)
+
+        cmp_card = QFrame(); cmp_card.setObjectName("card")
+        ml = QVBoxLayout(cmp_card); ml.setContentsMargins(16, 12, 16, 14); ml.setSpacing(10)
+        s1 = QLabel("SO SÁNH GIÁ"); s1.setObjectName("sectionTitle")
+        s1.setStyleSheet(f"color: {theme.TEXT}; font-size: 10.5pt; font-weight: 800; letter-spacing: 1px;")
+        self.tiles = (PriceTile("Giá gốc"), PriceTile("Giá giảm hiện tại"), PriceTile("Giá giảm thấp nhất"))
+        self.tiles[2].setToolTip("Mức giá thấp nhất app ghi nhận được mỗi lần kiểm tra wishlist.")
+        self.verdict = QLabel(""); self.verdict.setWordWrap(True)
+        brow = QHBoxLayout(); brow.setSpacing(8)
+        self.btn_store = QPushButton("Mở trên Steam ↗"); self.btn_store.setObjectName("primary")
+        self.btn_db = QPushButton("Lịch sử giá trên SteamDB ↗")
+        for b in (self.btn_store, self.btn_db):
+            b.setCursor(Qt.PointingHandCursor); brow.addWidget(b)
+        brow.addStretch(1)
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        self.btn_store.clicked.connect(lambda: self.item and QDesktopServices.openUrl(QUrl(self.item.store_url)))
+        self.btn_db.clicked.connect(lambda: self.item and QDesktopServices.openUrl(QUrl(self.item.steamdb_url)))
+        ml.addWidget(s1); ml.addLayout(stat_grid(list(self.tiles), 3)); ml.addWidget(self.verdict)
+        ml.addLayout(brow)
+        lay.addWidget(cmp_card)
+        lay.addStretch(1)
+        self._url = ""
+        loader.loaded.connect(self._img)
+
+    def set_item(self, w, since: int = 0):
+        self.item = w
+        self.title.setText(w.name or f"App {w.appid}")
+        self._url = w.hero or w.header
+        pm = self.loader.get(self._url) if self._url else None
+        self.banner.set_pixmap(w.name, pm)
+        self.pct.setVisible(w.on_sale)
+        self.pct.setText(f"-{w.discount}%")
+        self.orig.setVisible(w.on_sale); self.orig.setText(w.original_fmt)
+        if w.coming_soon and not w.final:
+            self.final.setText("Sắp phát hành")
+        else:
+            self.final.setText("Miễn phí" if w.is_free else (w.final_fmt or "—"))
+        if w.on_sale and w.discount_end:
+            left = w.discount_end - time.time()
+            self.ends.setText(f"⏰ Giảm giá đến {time.strftime('%H:%M %d/%m/%Y', time.localtime(w.discount_end))}"
+                              + (f"  (còn {int(left // 86400)} ngày)" if left > 86400 else "  (sắp hết)"))
+            self.ends.show()
+        else:
+            self.ends.hide()
+        base_fmt = w.original_fmt if w.on_sale else w.final_fmt
+        self.tiles[0].set(base_fmt or "—")
+        self.tiles[1].set(w.final_fmt if w.on_sale else "Không giảm", f"-{w.discount}%" if w.on_sale else "",
+                          theme.GREEN if w.on_sale else theme.MUTED)
+        self.tiles[2].set(w.low_fmt if w.low_pct else "Chưa có", f"-{w.low_pct}%" if w.low_pct else "",
+                          theme.GOLD if w.low_pct else theme.MUTED)
+        bold = "font-size: 11.5pt; font-weight: 800;"
+        if w.on_sale:
+            save = fmt_vnd(w.original - w.final)
+            txt, col = f"Giảm {w.discount}% so với giá gốc · rẻ hơn {save}", theme.GREEN
+            if w.low and w.final > w.low:
+                txt += f" · cao hơn mức thấp nhất {fmt_vnd(w.final - w.low)}"
+        elif w.final:
+            txt, col = "Đang bán giá gốc", theme.MUTED
+        else:
+            txt, col = "Chưa có giá bán", theme.MUTED
+        self.verdict.setText(txt)
+        self.verdict.setStyleSheet(f"{bold} color: {col};")
+
+    def _img(self, url, pm):
+        if url == self._url and self.item:
+            self.banner.set_pixmap(self.item.name, pm)

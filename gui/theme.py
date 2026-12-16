@@ -72,7 +72,8 @@ QTableWidget {{ background: {ROW}; border: 1px solid {GRID}; border-radius: 8px;
     selection-background-color: transparent; }}
 QTableWidget::item {{ padding: 0 10px; border: none; }}
 QHeaderView {{ background: {SURFACE_2}; border: none; }}
-QTableCornerButton::section {{ background: {SURFACE_2}; border: none; }}
+QTableCornerButton::section {{ background: {SURFACE_2}; border: none; border-right: 1px solid {GRID};
+    border-bottom: 2px solid {ACCENT}; }}
 QHeaderView::section {{ background: {SURFACE_2}; color: {TEXT}; border: none; border-right: 1px solid {GRID};
     border-bottom: 2px solid {ACCENT}; padding: 9px 10px; font-weight: 700; font-size: 9.5pt; }}
 QHeaderView::section:hover {{ background: #2c3343; }}
@@ -91,6 +92,10 @@ QMenu::item:disabled {{ color: {ACCENT}; font-size: 8.5pt; font-weight: 700; pad
 QMenu::indicator {{ width: 14px; height: 14px; left: 8px; }}
 QMenu::indicator:checked {{ image: none; background: {ACCENT}; border-radius: 7px; }}
 QMenu::separator {{ height: 1px; background: {BORDER}; margin: 5px 8px; }}
+QPushButton#tab {{ background: transparent; border: none; border-bottom: 3px solid transparent; border-radius: 0;
+    padding: 6px 14px 8px 14px; color: {MUTED}; font-size: 10.5pt; font-weight: 600; }}
+QPushButton#tab:hover {{ color: {TEXT}; }}
+QPushButton#tab:checked {{ color: #ffffff; border-bottom-color: {ACCENT}; }}
 QPushButton#bell {{ background: transparent; border: 1px solid {BORDER}; border-radius: 10px; padding: 7px 14px;
     color: {MUTED}; }}
 QPushButton#bell:hover {{ background: {SURFACE_2}; color: {TEXT}; }}

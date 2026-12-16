@@ -80,14 +80,13 @@ def test_detail_panel_by_category_and_worker_thread(tmp_path):
     w._filter()
     w.list.selectRow(0)
     assert w.stack.currentIndex() == 1
-    assert not w.ai_card.isHidden() and w.btn_force_ai.isHidden()      # chưa có: hiện phần dịch
+    assert not w.ai_card.isHidden()                                   # chưa có: hiện phần dịch
     assert not w.btn_go.isHidden() and w.plan_box.isHidden()          # gọn: chỉ một nút
     assert w.restore_card.isHidden()                                  # chưa dịch bằng app: không có nút khôi phục
     cat["v"] = "steam"
     w._show_ai()
-    assert w.ai_card.isHidden() and not w.btn_force_ai.isHidden()     # có sẵn: chỉ ghi chú
-    w.btn_force_ai.click()
-    assert not w.ai_card.isHidden()
+    assert w.ai_card.isHidden()                                       # có sẵn: chỉ ghi chú
+    assert w.vn_box.text().count("<br>") == 0                         # một dòng, không link tải
 
     # kết quả việc nền phải được xử lý trên luồng giao diện (trước đây chạy trên luồng nền -> treo)
     seen = {}
@@ -107,7 +106,18 @@ def test_desktop_shortcut_and_icon(tmp_path):
     QApplication.instance() or QApplication([])
     ico = shortcut.write_ico(tmp_path / "a.ico")
     reserved, kind, count = struct.unpack("<HHH", ico.read_bytes()[:6])
-    assert (reserved, kind, count) == (0, 1, 7)
+    assert (reserved, kind, count) == (0, 1, 10)
+    # khung 32x32 là bitmap 32-bit (không phải PNG) để Explorer và mọi phần của Windows đều vẽ được
+    data = ico.read_bytes()
+    entries = [struct.unpack("<BBBBHHII", data[6 + 16 * i: 22 + 16 * i]) for i in range(count)]
+    e32 = next(e for e in entries if e[0] == 32)
+    frame = data[e32[7]: e32[7] + e32[6]]
+    assert struct.unpack("<IiiHH", frame[:16]) == (40, 32, 64, 1, 32)
+    assert len(frame) == 40 + 32 * 32 * 4 + 4 * 32
+    alpha = frame[40 + 3: 40 + 32 * 32 * 4: 4]
+    assert max(alpha) == 255 and min(alpha) == 0            # có logo và có góc trong suốt
+    e256 = next(e for e in entries if e[0] == 0)
+    assert data[e256[7]: e256[7] + 8] == b"\x89PNG\r\n\x1a\n"
     target, args, workdir = shortcut.launch_target()
     assert "run_app.py" in args and target.lower().endswith(("pythonw.exe", "python.exe", "python"))
     calls = []

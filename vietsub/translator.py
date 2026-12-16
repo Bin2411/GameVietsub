@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .config import Settings
 from .cost import cost_usd
@@ -36,6 +36,7 @@ class GameContext:
     genres: str = ""
     description: str = ""
     glossary: str = ""   # mỗi dòng: "Nguồn = Bản dịch"
+    names: list[str] = field(default_factory=list)   # tên riêng app tự nhận ra trong chữ của game
 
 
 def build_system_prompt(ctx: GameContext) -> str:
@@ -69,6 +70,11 @@ Rules:
    Translate descriptive names (e.g. "Dark Forest" -> "Khu Rừng Bóng Tối").
 7. If an item is not human language (code, an ID, a file name), return it unchanged.
 8. Return exactly one translation per input item, with the same "id". Add no notes or explanations.""")
+    if ctx.names:
+        parts.append("Words that look like proper names in this game (characters, places, creatures, factions, "
+                     "named items). Keep the names of people, places and creatures exactly as written; if one of "
+                     "these is actually a common game term or game mechanic (e.g. Stamina, Overheat), translate it "
+                     "normally:\n" + ", ".join(ctx.names))
     if ctx.glossary.strip():
         parts.append("Glossary (always use these translations):\n" + ctx.glossary.strip())
     return "\n".join(parts)

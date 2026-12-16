@@ -40,6 +40,12 @@ class Settings:
     check_updates: bool = True   # tự kiểm tra bản mới khi mở app
     community_lookup: bool = True     # tra tiếng Việt chính thức trên Steam và bản Việt hóa của các nhóm
     virustotal_api_key: str = ""      # tùy chọn: tra mã băm file trên VirusTotal (chỉ gửi mã băm, không gửi file)
+    # trợ lý khi đang chơi game (cửa sổ nổi trên game)
+    helper_hotkey: bool = True        # Ctrl+Shift+G mở/ẩn trợ lý ở bất kỳ đâu
+    helper_auto_screenshot: bool = True   # mở bằng phím tắt thì tự chụp màn hình game kèm theo câu hỏi
+    helper_web_search: bool = True    # cho AI tra hướng dẫn, wiki của game trên web
+    helper_model: str = "claude-opus-5-5"
+    helper_effort: str = "low"
 
     def apply_preset(self, name: str) -> None:
         if name in PRESETS:
