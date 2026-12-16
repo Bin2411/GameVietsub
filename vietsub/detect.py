@@ -7,7 +7,7 @@ from pathlib import Path
 
 from collections import Counter
 
-from .formats import addressables, dotnet_res, fromsoft, godot, klei, larian, ue_iostore, ue_pak, w3strings, xnb
+from .formats import addressables, dotnet_res, fromsoft, godot, klei, larian, sms_wad, ue_iostore, ue_pak, w3strings, xnb
 from .formats import unity as unity_mod
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
@@ -267,6 +267,20 @@ def _detect(root: Path) -> EngineInfo:
         info.targets = [Target(target, klei.KleiPoHandler(root))]
         info.notes.append("Bản dịch được ghi thành mod ngôn ngữ \"GameVietsub\" trong thư mục mods của game; "
                           "vào game: Mods > bật GameVietsub (mod chỉ chạy ở máy bạn).")
+        return info
+
+    # ---------------- Santa Monica Studio (God of War): exec/wad/<nền tảng>/r_lang_<mã>.wad, mục MSGS_TXT
+    wads = sms_wad.lang_wads(root)
+    en_wad = next((p for p in wads if p.stem.lower() == "r_lang_en"), None)
+    if en_wad:
+        info = EngineInfo("Santa Monica Studio (WAD)", root)
+        vi = sms_wad.vietnamese_wad(root)
+        handler = sms_wad.SmsWadHandler(vi[1] if vi else None, vi[0].name if vi else "")
+        info.targets = [Target(en_wad, handler)]
+        info.notes.append("Chữ nằm trong exec/wad/.../r_lang_en.wad (mục MSGS_TXT). App sửa file này tại chỗ (có sao "
+                          "lưu, khôi phục được); trong game chọn ngôn ngữ English.")
+        info.notes.append("Font tiếng Anh của game thiếu chữ có dấu: khi ghi, app tự ghép thêm chữ tiếng Việt vào các "
+                          "font SMF trong cùng file (từ các dấu sẵn có của font).")
         return info
 
     # ---------------- XNA / MonoGame / FNA: Content/**/*.xnb (mọi game), hồ sơ game chọn bộ ghi theo hệ mod

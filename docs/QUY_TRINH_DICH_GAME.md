@@ -240,6 +240,8 @@ classDiagram
 | | `formats/fromsoft.py` | FromSoftware (chỉ khi đã có Mod Engine) |
 | | `formats/godot.py` | Godot `.pck` (`.translation`) |
 | | `formats/w3strings.py` | The Witcher 3 |
+| | `formats/sms_wad.py` | Santa Monica Studio `.wad` (God of War): MSGS_TXT, dựng lại wad, khớp bản Việt có sẵn theo file thoại |
+| | `formats/smf_font.py` | Font SMF3 (distance field) của engine đó: đọc/ghi, ghép chữ tiếng Việt, nới atlas; ghi kèm khi ghi wad |
 | | `formats/klei.py` | Don't Starve Together |
 | | `formats/dotnet_res.py` | Terraria (JSON nhúng trong .exe) |
 | | `formats/xnb.py`, `lzx.py` | Mọi game XNA/MonoGame/FNA: đọc/ghi từ điển chuỗi `.xnb` (LZX, LZ4), bộ chọn chữ chung `XnbRules`; bộ ghi mặc định `XnbHandler` (tại chỗ) và bộ ghi SMAPI `XnbContentPatcherHandler` |
@@ -436,7 +438,11 @@ Tiêu chí từng bước:
 - Unreal: không sửa asset, thêm vào `Game.locres` (v1) trong gói vá; mã băm nguồn = `zlib.crc32` trên UTF-16 đệm 4 byte.
 - Unity: đọc chuỗi thô chỉ khi nguồn chuẩn quá ít (xem Mục 6).
 - Stardew: game **không đổi thẳng giữa hai ngôn ngữ do mod thêm** – phải chọn English trước.
+- Mã câu phụ đề có thể khác nhau giữa các slot ngôn ngữ của cùng một game (God of War): đối chiếu bằng khóa ổn định
+  (tên file thoại + thứ tự dòng), không bằng mã. Luôn kiểm tra mẫu cặp câu trước khi tin việc khớp.
 - Font Terraria lưu không nén: bỏ trang chỉ chứa chữ Hán (217 MB → 17 MB).
+- Font distance field: đừng đoán vị trí ảnh – vẽ khung glyph đè lên atlas để kiểm (God of War lệch 12 px vì tưởng
+  header texture ở đầu). Ô "thiếu chữ" có thể mang mã của chữ có dấu: luôn kiểm ảnh nguồn trước khi lấy dấu.
 
 ---
 
@@ -448,6 +454,9 @@ flowchart TD
     B -- "TTF/OTF rời<br/>hoặc font trong Unity .assets" --> C["fonts.check_font_file()<br/>thiếu chữ -> gợi ý thay font<br/>Pipeline.apply_font()"]
     B -- "Font ảnh XNA<br/>SpriteFont / DynamicSpriteFont" --> D["xna_fonts + vifont<br/>ghép dấu từ nét chữ gốc"]
     B -- "Font trong .pak Unreal" --> E["Chưa tự xử lý:<br/>khuyên bật 'bỏ dấu'"]
+    B -- "Font SMF3 trong .wad<br/>(Santa Monica Studio)" --> G["smf_font: ghép trong distance field<br/>(hợp hai hình = lấy max)"]
+    G --> G1["Dấu sắc/huyền/ngã: é-e, ò-o, ã-a<br/>dấu mũ: č-c lật dọc; nặng '.'; móc ’ xoay 180°<br/>hỏi / trăng / gạch đ: vẽ vector rồi tính trường"]
+    G1 --> G2["Xếp glyph mới (skyline) dưới phần atlas đã dùng<br/>nới cao atlas nếu cần, sửa header GNF"]
     B -- "TextMeshPro không có dấu" --> F["Khuyên bật 'bỏ dấu'<br/>hoặc chế độ runtime"]
     D --> D1["Lấy dấu từ é è ã ê ă...<br/>dấu hỏi/trăng/ngã vẽ theo ô điểm ảnh<br/>dấu nặng từ '.', móc ơ/ư từ ''', gạch đ từ '-'"]
     D1 --> D2["Dựng lại chữ có sẵn bị lệch dòng (ơ/ư Terraria)"]
@@ -458,6 +467,22 @@ flowchart TD
 ```
 
 Font chỉ dựng lại khi chưa có hoặc khi đổi `FONT_VERSION` trong `xna_fonts.py` (dựng font Terraria mất vài chục giây).
+
+Font SMF3 (God of War): bản ghi glyph 24 byte, toạ độ 1/8 px; texture 8-bit tuyến tính, **dữ liệu bắt đầu ngay đầu
+mục** (12 byte thừa ở cuối); distance field tăng ≈ 16,7 mỗi px vào trong; **game vẽ nét ở mức ≈ 127** (khung glyph
+nằm trong đường 82 khoảng 2,7 px) – dựng nét mới theo mức 82 thì nét mảnh (dấu hỏi, gạch đ, dấu trăng) biến mất
+trong game. Glyph "ô thiếu chữ" (ví dụ
+`¸ ğ İ` trong font God of War là cùng một hình hộp có dấu ?) bị loại khỏi nguồn dấu nhờ so ảnh (`FontAtlas._tofu`).
+Header GNF có hash 8 byte theo nội dung (chưa rõ thuật toán): app thay bằng hash của ảnh mới, như bản mod Việt hóa
+cộng đồng đã làm – đã thử trong game: game nhận font mới.
+**Chữ hoa tự động**: engine tự viết hoa tiêu đề/nút nhưng hàm viết hoa chỉ biết Latin-1, Latin mở rộng A và Kirin
+(thử bằng dòng mẫu trong game); `ư ơ ụ ắ ờ ể…` ở lại chữ thường ("MụC TIÊU"). App gán mỗi cặp chữ Việt thường/hoa
+ngoài các dải đó vào một cặp mã thường/hoa còn trống trong dải (`smf_font.plan_aliases`, ví dụ ụ/Ụ → ŋ/Ŋ), cho glyph
+của mã thay thế trỏ đúng ô chữ Việt, và đổi mã khi ghi văn bản. Lần đọc sau nhận ra bảng này từ font và đọc ngược về
+chữ Việt (`sms_wad._decoder`). Dải viết hoa được: `sms_wad.CASE_RANGES`.
+Bài học khi thử trong game: móc ư/ơ phải gắn ra ngoài mép phải (đặt giữa mép thì với U móc chìm vào thân, game vẽ
+nhỏ không thấy) và chữ sau ư/ơ không được kéo sát (kerning âm) kẻo đè móc; dấu của i dính vào thân nên `ì` lấy `í`
+của font lật ngang thay vì ghép rời.
 Luôn xem ảnh xem trước (vẽ câu mẫu "Tiếng Việt: Người ơi, đừng quên những ngày ấy!" và đủ 134 chữ có dấu) trước khi
 đưa cho người dùng.
 
@@ -496,7 +521,8 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu) | Buckshot Roulette (1) |
 | **Ren'Py, RPG Maker MV/MZ, Larian, file chữ rời** | Chung | Script/JSON/gói | Sửa file (sao lưu) | Chưa ghi lại |
 | **FromSoftware** | Chung (khi có Mod Engine) | `.msgbnd` trong mods | Ghi vào thư mục mod | Sekiro |
-| RE Engine, Northlight, Frostbite, Sony, 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
+| **Santa Monica Studio** – `.wad` (`r_lang_<mã>.wad`, mục `MSGS_TXT`) | Chung cho họ (God of War 2018; Ragnarök cùng engine, chưa thử) | Văn bản `*mã*\nlời`; phụ đề có dòng `[[S:...]]` | Sửa `r_lang_en.wad` tại chỗ (sao lưu), dựng lại wad + autopad; thêm 116 chữ có dấu vào 3 font SMF3 (GodOfWar, Copperplate, Sony; bỏ font Icons), atlas 1024×512 → 1024×1024; 47 cặp mã thay thế để game tự viết hoa đúng. Font: đã thử trong game (mức 4) | God of War (3): 28.075 câu, 23.326 lấy lại từ bản Việt hóa có sẵn (khớp phụ đề theo file thoại) |
+| RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
 ---
 
 ## 12. Việc còn lại
