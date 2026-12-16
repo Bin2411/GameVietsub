@@ -460,6 +460,42 @@ class Pipeline:
             data_dir = next((p for p in self.root.glob("*_Data") if p.is_dir()), None)
         return collect_game_fonts(list(info.fonts), data_dir)
 
+    # ------------------------------------------------------------------ chế độ "Không sửa file game"
+    def apply_runtime(self, plan: Plan, rep: RunReport | None = None, live: bool = True) -> RunReport:
+        """Không ghi vào file game: cài plugin dịch (BepInEx + XUnity) và ghi bản dịch ra file của plugin."""
+        from . import runtime
+        rep = rep or RunReport()
+        pairs = {it.core: it.translation for it in plan.items.values()
+                 if it.translation and it.translation != it.core}
+        try:
+            added = runtime.install(self.root, live=live, strip_diacritics=self.s.strip_diacritics)
+        except runtime.RuntimeError_ as e:
+            rep.messages.append(str(e))
+            self.log(f"⚠ {e}")
+            return rep
+        if added:
+            self.log(f"Đã cài plugin dịch khi chạy ({len(added)} file, không sửa file nào của game).")
+        n = runtime.write_translations(self.root, pairs)
+        rep.files_written = 1
+        self.log(f"Đã ghi {n:,} câu vào file bản dịch của plugin. Trong game bấm Alt+T để bật/tắt tiếng Việt.")
+        return rep
+
+    def translate_texts(self, texts: list[str]) -> tuple[dict[str, str], float]:
+        """Dịch các câu gặp khi đang chơi (bộ nhớ dịch -> từ điển -> tên riêng -> AI). Trả về (bản dịch, tiền)."""
+        units = [TextUnit(Path("live"), str(i), t) for i, t in enumerate(texts)]
+        plan = self.plan(EngineInfo("Unity", self.root), units)
+        spent = 0.0
+        if plan.batches:
+            rep = self.translate(plan, workers=2)
+            spent = rep.spent_usd
+        out = {}
+        for t in texts:
+            lead, core, trail = _split_ws(t)
+            it = plan.items.get(core)
+            if it and it.translation:
+                out[t] = lead + it.translation + trail
+        return out, spent
+
     def apply_font(self, game_fonts, new_font: Path) -> int:
         """Thay các font của game bằng `new_font` (sao lưu trước, khôi phục được)."""
         from .formats.unity import replace_embedded_font

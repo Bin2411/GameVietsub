@@ -28,7 +28,7 @@ from vietsub.steam import achievements, current_user, library_images
 from gui.widgets import (BadgeDelegate, GameTable, RowDelegate, SmoothProgress, Spinner, StepBar, TaskProgress,
                          Toast, app_icon,
                          fade_in, paint_logo, pill)
-from vietsub import __version__, community, freshness, safety, sources
+from vietsub import __version__, community, freshness, runtime, safety, sources
 from gui.plan_dialog import PlanDialog, SourcesDialog
 from vietsub.config import PRESETS, Settings, load_settings, save_settings
 from vietsub.fonts import system_vietnamese_fonts
@@ -201,7 +201,8 @@ class MainWindow(QMainWindow):
     vn_status = Signal(str, object)    # khóa game, VNStatus (từ luồng tra cứu nền)
     vn_done = Signal(str)
     mods_found = Signal(str, object)     # khóa game, danh sách sources.ModSource
-    fresh_done = Signal(object, object)  # {khóa game: [freshness.Fresh]}, [freshness.Change]
+    fresh_done = Signal(object, object)
+    live_new = Signal(str, int)          # tên game, số câu vừa dịch khi đang chơi  # {khóa game: [freshness.Fresh]}, [freshness.Change]
     news_loaded = Signal(str, object)    # appid, danh sách tin của một game
     lib_news_done = Signal(object)        # tin của cả thư viện
     wish_done = Signal(object, object, str)  # wishlist, đợt giảm mới, lỗi (nếu có)
@@ -224,6 +225,9 @@ class MainWindow(QMainWindow):
         self.fresh: dict[str, list] = {}         # độ mới của các bản Việt hóa (cũ / có thể cũ / ổn)
         self.vh_notifs: list = []                # thông báo: bản Việt hóa mới / vừa cập nhật / vừa bị cũ
         self.fresh_done.connect(self._on_fresh)
+        self.live = None                         # máy chủ cho chế độ dịch khi game chạy
+        self.live_spent = 0.0
+        self.live_new.connect(lambda name, n: self.toast(f"🎮 Đã dịch thêm {n} câu mới trong {name}.", "info"))
         self.vn_status.connect(self._on_vn_status)
         self.vn_done.connect(self._on_vn_done)
         self.news_loaded.connect(self._on_news_loaded)
@@ -436,6 +440,13 @@ class MainWindow(QMainWindow):
         s3 = QLabel("CHỮ TIẾNG VIỆT SẼ HIỆN TRONG GAME"); s3.setObjectName("sectionTitle")
         self.font_picker = FontPicker()
         pb.addWidget(s3); pb.addWidget(self.font_picker)
+        self.chk_runtime = QCheckBox("Không sửa file game: dịch khi game chạy (Alt+T bật/tắt tiếng Việt; game cập nhật "
+                                     "không bị hỏng; dịch thêm câu mới gặp khi chơi)")
+        self.chk_runtime.setToolTip("Cài BepInEx + XUnity.AutoTranslator (mã nguồn mở) vào thư mục game thay vì sửa file "
+                                    "dữ liệu của game. Chỉ dùng cho game offline: game online có chống gian lận có thể "
+                                    "coi plugin là can thiệp.")
+        self.chk_runtime.hide()
+        pb.addWidget(self.chk_runtime)
         prow = QHBoxLayout(); prow.setSpacing(8)
         self.btn_start = QPushButton("Bắt đầu dịch"); self.btn_start.setObjectName("primary")
         self.btn_gloss = QPushButton("Thuật ngữ")
@@ -455,7 +466,8 @@ class MainWindow(QMainWindow):
         al.addWidget(s2); al.addWidget(self.ai_intro); al.addWidget(self.btn_go, 0, Qt.AlignLeft)
         al.addWidget(self.steps); al.addWidget(self.bar); al.addWidget(self.bar_text)
         al.addWidget(self.engine); al.addWidget(self.btn_cancel, 0, Qt.AlignLeft)
-        self.plan_dlg = PlanDialog(self.plan_box, self)       # kết quả quét hiện trong popup
+        self.plan_dlg = PlanDialog(self.plan_box, self)
+        self.plan_dlg.btn_live.clicked.connect(self.enable_live_only)       # kết quả quét hiện trong popup
         self.plan_dlg.rejected.connect(self._drop_plan)
         dl.addWidget(self.ai_card)
 
@@ -533,7 +545,79 @@ class MainWindow(QMainWindow):
         # nạp sẵn thư viện gọi AI ở luồng nền (mất vài giây lần đầu) để trợ lý chơi game trả lời ngay
         threading.Thread(target=lambda: __import__("anthropic"), daemon=True).start()
 
+    # ------------------------------------------------------------ dịch khi game chạy (câu mới gặp khi chơi)
+    def enable_live_only(self):
+        """Game không quét được chữ (vd. Unity IL2CPP mã hóa): cài plugin, dịch dần các câu hiện trong game."""
+        g = self.current()
+        if not g:
+            return
+        try:
+            runtime.install(g.path, live=True, strip_diacritics=self.s.strip_diacritics)
+        except (runtime.RuntimeError_, OSError) as e:
+            QMessageBox.warning(self, "Không cài được", str(e))
+            return
+        self.s.live_translate = True
+        save_settings(self.s)
+        self.plan_dlg.done(QDialog.Accepted)
+        self.ensure_live()
+        self._refresh_restore(g)
+        self.toast(f"Đã bật dịch khi đang chơi cho {g.name}. Mở game và để app chạy: chữ sẽ được dịch dần.", "ok")
+
+    def _runtime_games(self) -> list:
+        return [g for g in self.games if g.path and runtime.status(g.path) == "ours"]
+
+    def ensure_live(self):
+        if self.live or not self.s.live_translate or not self._runtime_games():
+            return
+        srv = runtime.LiveServer(self._live_translate, self._live_saved)
+        try:
+            srv.start()
+        except OSError as e:
+            self.log(f"Không mở được cổng dịch khi chơi ({runtime.LIVE_PORT}): {e}")
+            return
+        self.live = srv
+
+    def _live_game(self):
+        games = self._runtime_games()
+        if len(games) <= 1:
+            return games[0] if games else None
+        try:                                       # nhiều game: chọn game đang chạy
+            import subprocess
+            out = subprocess.run(["tasklist", "/FO", "CSV", "/NH"], capture_output=True, text=True, timeout=10,
+                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout.lower()
+        except Exception:
+            out = ""
+        for g in games:
+            if any(f'"{e.name.lower()}"' in out for e in Path(g.path).glob("*.exe")):
+                return g
+        return None
+
+    def _live_translate(self, texts: list[str]) -> dict:
+        g = self._live_game()
+        if not g:
+            return {}
+        pl = Pipeline(g.name, g.path, g.key, self.s, log=lambda m: None)
+        if self.live_spent >= self.s.budget_usd or not self.s.resolved_api_key():
+            from vietsub.formats.base import TextUnit       # hết trần chi phí / chưa có key: chỉ phần miễn phí
+            from vietsub.detect import EngineInfo
+            plan = pl.plan(EngineInfo("Unity", Path(g.path)),
+                           [TextUnit(Path("live"), str(i), t) for i, t in enumerate(texts)])
+            return {t: plan.items[t.strip()].translation for t in texts
+                    if t.strip() in plan.items and plan.items[t.strip()].translation}
+        res, spent = pl.translate_texts(texts)
+        self.live_spent += spent
+        return res
+
+    def _live_saved(self, new: dict):
+        g = self._live_game()
+        if g:
+            runtime.write_translations(g.path, new)
+            self.live_new.emit(g.name, len(new))
+
     def closeEvent(self, ev):
+        if self.live:
+            self.live.stop()
+            self.live = None
         if self.hotkey:
             self.hotkey.unregister()
             self.hotkey_tr.unregister()
@@ -832,6 +916,18 @@ class MainWindow(QMainWindow):
         if not g:
             self.restore_card.hide()
             return
+        if runtime.status(g.path) == "ours":
+            self.restore_card.show(); self.btn_restore.show()
+            for b in (self.btn_font, self.btn_reapply, self.btn_open_tr):
+                b.hide()
+            n = len(runtime.read_translations(g.path))
+            self.btn_restore.setText("↩  Gỡ chế độ dịch khi chạy")
+            self.restore_text.setText(f"✓ Game đang dùng chế độ dịch khi chạy ({n:,} câu đã dịch, không sửa file nào của "
+                                      "game). Trong game bấm Alt+T để bật/tắt tiếng Việt."
+                                      + (" Câu mới gặp khi chơi được app dịch thêm khi app đang mở."
+                                         if self.s.live_translate else ""))
+            return
+        self.btn_restore.setText("↩  Khôi phục ngôn ngữ gốc")
         bm = BackupManager(g.key, g.path)
         active, snaps = bm.has_backup(), bm.snapshots()
         self.restore_card.setVisible(active or bool(snaps))
@@ -1660,8 +1756,15 @@ class MainWindow(QMainWindow):
             self.engine.show()
             self._reset_ai()
             self.btn_go.setText("🌐  Quét lại")
-            self.plan_dlg.show_empty(msg + "\n\nGợi ý: dùng bản mod ở trên (nếu có), hoặc mở Trợ lý game và bấm "
-                                     "Ctrl+Shift+T khi đang chơi để dịch chữ trên màn hình.")
+            be = runtime.backend(g.path) if g and not runtime.unsupported_reason(g.path) else None
+            if be and runtime.status(g.path) != "foreign":
+                self.plan_dlg.show_empty(msg + "\n\nGame Unity này có thể dịch khi đang chơi: app cài plugin dịch (không "
+                                         "sửa file game), chữ hiện trong game được gửi về app để AI dịch (theo trần chi "
+                                         "phí), lần sau miễn phí. Chỉ dùng cho game offline.")
+                self.plan_dlg.btn_live.show()
+            else:
+                self.plan_dlg.show_empty(msg + "\n\nGợi ý: dùng bản mod ở trên (nếu có), hoặc mở Trợ lý game và bấm "
+                                         "Ctrl+Shift+T khi đang chơi để dịch chữ trên màn hình.")
             self.toast(f"Chưa lấy được chữ của {g.name if g else 'game'}.", "warn")
             return
         self._idle(f"Quét xong ({plan.info.engine}): {len(units):,} dòng trong {nfiles} file.", 1)
@@ -1692,6 +1795,15 @@ class MainWindow(QMainWindow):
                             "sau chạy tiếp" if over else "")
         self.p_note.setStyleSheet(f"color: {theme.ORANGE};")
         self.p_note.setVisible(over)
+        g = self.current()
+        be = runtime.backend(g.path) if g and not runtime.unsupported_reason(g.path) else None
+        self.chk_runtime.setVisible(be is not None)
+        if be:
+            st = runtime.status(g.path)
+            self.chk_runtime.setEnabled(st != "foreign")
+            self.chk_runtime.setChecked(st == "ours" or be == "il2cpp")
+            if st == "foreign":
+                self.chk_runtime.setToolTip("Game đã có BepInEx / bản Việt hóa plugin khác: gỡ bản đó trước.")
         sample = next((u.source.strip() for u in units if 20 <= len(u.source.strip()) <= 90), "")
         self.font_picker.set_fonts(fonts, sample, self.s.strip_diacritics)
         self.btn_start.setText(f"▶  Bắt đầu dịch (~${e.usd:.2f})" if plan.batches else "▶  Ghi bản dịch vào game "
@@ -1734,11 +1846,18 @@ class MainWindow(QMainWindow):
             save_settings(self.s)
         new_font = self.font_picker.chosen_font()
         fonts = list(self._game_fonts)
+        use_rt = self.chk_runtime.isVisible() and self.chk_runtime.isEnabled() and self.chk_runtime.isChecked()
         self.plan_dlg.done(QDialog.Accepted)        # đóng popup, không coi là "hủy"
         self.btn_cancel.show()
 
         def job(wk):
             rep = pl.translate(plan) if plan.batches else None
+            if use_rt:
+                wk.log.emit("Đang cài plugin dịch khi chạy (không sửa file game)...")
+                rep = pl.apply_runtime(plan, rep, live=self.s.live_translate)
+                if rep.files_written and self.s.live_translate:
+                    QTimer.singleShot(0, self.ensure_live)
+                return rep
             wk.log.emit("Đang ghi bản dịch vào game...")
             rep = pl.apply(plan, rep)
             if new_font and fonts:
@@ -1819,6 +1938,18 @@ class MainWindow(QMainWindow):
     def restore(self):
         g = self.current()
         if not g:
+            return
+        if runtime.status(g.path) == "ours":
+            if QMessageBox.question(self, "Gỡ chế độ dịch khi chạy",
+                                    f"Gỡ plugin dịch (BepInEx + XUnity) khỏi {g.name}?\n\nGame trở về nguyên bản. Bản dịch "
+                                    "vẫn nằm trong bộ nhớ dịch của app, cài lại không tốn phí.") != QMessageBox.Yes:
+                return
+            try:
+                n = runtime.uninstall(g.path)
+                self.toast(f"Đã gỡ chế độ dịch khi chạy khỏi {g.name} ({n} file).", "ok")
+            except (runtime.RuntimeError_, OSError) as e:
+                self.toast(f"Không gỡ được: {e}", "error")
+            self._refresh_restore(g)
             return
         if QMessageBox.question(self, "Khôi phục ngôn ngữ gốc",
                                 f"Trả {g.name} về ngôn ngữ gốc?\n\nBản dịch hiện tại vẫn được giữ lại để bạn kiểm tra "
@@ -1981,6 +2112,7 @@ def main():
     QTimer.singleShot(0, lambda: place_window(w))      # lần 2: khi Windows đã tính xong viền cửa sổ
     fade_in(w.centralWidget(), 350)
     QTimer.singleShot(1500, shortcut.upgrade_existing_shortcut)   # lối tắt cũ: cập nhật logo
+    QTimer.singleShot(4000, w.ensure_live)        # game đã bật chế độ dịch khi chạy: sẵn sàng nhận câu mới
     if not shortcut.shortcut_exists():
         QTimer.singleShot(1200, lambda: w.toast("Mẹo: bấm \"🖥 Lối tắt Desktop\" để mở app nhanh từ màn hình "
                                                 "Desktop.", "info"))

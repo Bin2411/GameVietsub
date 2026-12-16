@@ -131,6 +131,10 @@ class PlanDialog(QDialog):
         lay.addStretch(0)                   # khi chưa có kết quả: dồn nội dung lên trên, không giãn chữ
         # nút Đóng luôn thấy (lúc đang quét hoặc khi không tìm được chữ)
         self.foot = QHBoxLayout(); self.foot.addStretch(1)
+        self.btn_live = QPushButton("🎮  Dịch khi đang chơi"); self.btn_live.setObjectName("primary")
+        self.btn_live.setCursor(Qt.PointingHandCursor); self.btn_live.hide()
+        self.btn_live.setToolTip("Cài plugin dịch (không sửa file game): chữ hiện trong game được gửi về app để dịch")
+        self.foot.addWidget(self.btn_live)
         self.btn_close = QPushButton("Đóng"); self.btn_close.setCursor(Qt.PointingHandCursor)
         self.btn_close.clicked.connect(self.reject)
         self.foot.addWidget(self.btn_close)
@@ -151,7 +155,7 @@ class PlanDialog(QDialog):
         self.steps.set_state(-1, 0)
         self.bar.busy(True)
         self.scan_text.setText("Đang quét game…")
-        self.scan_box.show(); self.empty.hide(); self.plan_scroll.hide(); self.btn_close.show()
+        self.scan_box.show(); self.empty.hide(); self.plan_scroll.hide(); self.btn_close.show(); self.btn_live.hide()
         self._stretch(True)
         self.show(); self.raise_(); self.activateWindow()
 
@@ -177,7 +181,7 @@ class PlanDialog(QDialog):
 
     def show_plan(self):
         self.scanning = False
-        self.scan_box.hide(); self.empty.hide(); self.plan_scroll.show(); self.btn_close.hide()
+        self.scan_box.hide(); self.empty.hide(); self.plan_scroll.show(); self.btn_close.hide(); self.btn_live.hide()
         self._stretch(False)
 
     def set_game(self, game: str, summary: str):
