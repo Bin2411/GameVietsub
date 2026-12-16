@@ -261,6 +261,10 @@ class MainWindow(QMainWindow):
         self.notif.mark_all.connect(self._mark_all_news)
         self.overlay = None
         self.hotkey = None
+        self._hdr_buttons: list[tuple[QPushButton, str, str]] = []    # nút, chữ đầy đủ, chú thích
+        self._hdr_compact = False
+        self._hdr_full_w = 0
+        self._header = header
         for text, tip, fn in (("⟳  Làm mới", "Đọc lại thư viện Steam, tin cập nhật và quét lại mọi nguồn Việt hóa "
                                               "(nhóm Việt hóa, Nexus Mods, Steam Workshop): báo bản mới và bản đã cũ",
                                self.refresh_all),
@@ -276,6 +280,7 @@ class MainWindow(QMainWindow):
             b = QPushButton(text); b.setObjectName("ghost"); b.setToolTip(tip); b.clicked.connect(fn)
             b.setCursor(Qt.PointingHandCursor)
             hl.addWidget(b)
+            self._hdr_buttons.append((b, text, tip))
 
         # ---------------- cột trái: tìm kiếm, ô lọc, bảng game
         left = QFrame(); left.setObjectName("card")
@@ -1231,9 +1236,39 @@ class MainWindow(QMainWindow):
     def _new_count(self) -> int:
         return sum(1 for i in self._all_notifs() if self.seen.is_new(i))
 
+    # ------------------------------------------------------------ thanh trên cùng vừa màn hình nhỏ
+    def fit_header(self, width: int | None = None):
+        """Màn hình hẹp (laptop phóng to 150%...): nút trên cùng chỉ còn biểu tượng, chữ hiện khi di chuột.
+        Không làm vậy thì thanh nút đòi bề ngang lớn hơn màn hình và cửa sổ bị tràn ra ngoài."""
+        width = width or self.width()
+        if not self._hdr_full_w:
+            was = self._hdr_compact
+            self._set_header_compact(False)
+            self._hdr_full_w = self._header.minimumSizeHint().width() + 40
+            self._set_header_compact(was)
+        self._set_header_compact(width < self._hdr_full_w)
+
+    def _set_header_compact(self, on: bool):
+        if on == self._hdr_compact and self._hdr_buttons[0][0].text() != "":
+            return
+        self._hdr_compact = on
+        for b, text, tip in self._hdr_buttons:
+            icon, label = text.split("  ", 1)
+            b.setText(icon if on else text)
+            b.setToolTip(f"{label}: {tip}" if on and tip else (label if on else tip))
+        self._update_bell()
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if getattr(self, "_hdr_buttons", None):
+            self.fit_header(ev.size().width())
+
     def _update_bell(self):
         n = self._new_count()
-        self.btn_bell.setText(f"🔔  Thông báo  {n}" if n else "🔔  Thông báo")
+        if getattr(self, "_hdr_compact", False):
+            self.btn_bell.setText(f"🔔 {n}" if n else "🔔")
+        else:
+            self.btn_bell.setText(f"🔔  Thông báo  {n}" if n else "🔔  Thông báo")
         self.btn_bell.setProperty("hasNew", bool(n))
         self.btn_bell.style().unpolish(self.btn_bell); self.btn_bell.style().polish(self.btn_bell)
         if self.notif.isVisible():
@@ -1880,15 +1915,70 @@ class MainWindow(QMainWindow):
             self.log("Đang dừng sau các lô đang chạy...")
 
 
+_crash_file = None
+
+
+def install_crash_log():
+    """Ghi lại mọi lỗi làm app văng vào logs/crash.log (app chạy bằng pythonw nên không có cửa sổ lỗi)."""
+    global _crash_file
+    import faulthandler
+    from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+    d = data_dir() / "logs"
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / "crash.log"
+    try:
+        if path.exists() and path.stat().st_size > 2_000_000:
+            path.unlink()
+        _crash_file = open(path, "a", encoding="utf-8", buffering=1)
+    except OSError:
+        return
+    _crash_file.write(f"\n===== {datetime.now():%Y-%m-%d %H:%M:%S} GameVietsub {__version__} mở =====\n")
+    faulthandler.enable(_crash_file, all_threads=True)           # văng do code native (Qt, UnityPy...)
+
+    def log_exc(kind, et, ev, tb):
+        _crash_file.write(f"--- {datetime.now():%H:%M:%S} {kind}\n" + "".join(traceback.format_exception(et, ev, tb)))
+
+    sys.excepthook = lambda et, ev, tb: log_exc("Lỗi Python", et, ev, tb)
+    threading.excepthook = lambda a: log_exc(f"Lỗi ở luồng {a.thread.name if a.thread else ''}",
+                                             a.exc_type, a.exc_value, a.exc_traceback)
+
+    def qt_msg(mode, ctx, msg):
+        if mode in (QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+            _crash_file.write(f"--- {datetime.now():%H:%M:%S} Qt: {msg}\n")
+    qInstallMessageHandler(qt_msg)
+
+
+def place_window(w):
+    """Cửa sổ vừa màn hình và nằm giữa màn hình đang có chuột (không lệch sang phải)."""
+    from PySide6.QtGui import QCursor
+    scr = QApplication.screenAt(QCursor.pos()) or QApplication.primaryScreen()
+    if scr is None:
+        return
+    area = scr.availableGeometry()
+    fw = w.frameGeometry().width() - w.geometry().width()          # viền + thanh tiêu đề của Windows
+    fh = w.frameGeometry().height() - w.geometry().height()
+    width = min(max(1100, int(area.width() * 0.86)), area.width() - fw)
+    if hasattr(w, "fit_header"):
+        w.fit_header(width)                    # thu gọn thanh nút trước, để cửa sổ được phép hẹp bằng màn hình
+    height = min(max(700, int(area.height() * 0.88)), area.height() - fh)
+    w.resize(width, height)
+    fr = w.frameGeometry()
+    fr.moveCenter(area.center())
+    w.move(max(area.left(), fr.left()), max(area.top(), fr.top()))
+
+
 def main():
     shortcut.set_app_id()   # thanh taskbar hiện logo của app thay vì biểu tượng Python
+    install_crash_log()
     app = QApplication(sys.argv)
     app.setApplicationName("GameVietsub")
     app.setStyle("Fusion")
     app.setStyleSheet(theme.QSS)
     app.setWindowIcon(app_icon())
     w = MainWindow()
+    place_window(w)
     w.show()
+    QTimer.singleShot(0, lambda: place_window(w))      # lần 2: khi Windows đã tính xong viền cửa sổ
     fade_in(w.centralWidget(), 350)
     QTimer.singleShot(1500, shortcut.upgrade_existing_shortcut)   # lối tắt cũ: cập nhật logo
     if not shortcut.shortcut_exists():

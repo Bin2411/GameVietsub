@@ -133,3 +133,27 @@ def test_desktop_shortcut_and_icon(tmp_path):
         assert calls[0]["GV_ICON"].endswith(".ico")
     else:
         assert p.exists()
+
+
+def test_window_centered_and_crash_log(tmp_path, monkeypatch):
+    import sys as _sys
+    import threading as _th
+    from PySide6.QtWidgets import QApplication
+    import gui.app as A
+    QApplication.instance() or QApplication([])
+    w = A.MainWindow()
+    A.place_window(w)
+    area = QApplication.primaryScreen().availableGeometry()
+    fr = w.frameGeometry()
+    assert abs((fr.left() - area.left()) - (area.right() - fr.right())) <= 2
+    w.close()
+    old = (_sys.excepthook, _th.excepthook)
+    try:
+        A.install_crash_log()
+        _sys.excepthook(ValueError, ValueError("boom-test"), None)
+        log = (A.data_dir() / "logs" / "crash.log").read_text(encoding="utf-8")
+        assert "boom-test" in log
+    finally:
+        import faulthandler
+        faulthandler.disable()
+        _sys.excepthook, _th.excepthook = old
