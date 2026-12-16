@@ -5,12 +5,13 @@ Font TextMeshPro (SDF) không thể thêm dấu tiếng Việt tự động; khi
 from __future__ import annotations
 
 import re
+import struct
 from functools import lru_cache
 from pathlib import Path
 
 from .. import crypto
 from ..lang import language_of_name, looks_vietnamese
-from .base import Handler, TextUnit
+from .base import Handler, TextUnit, is_translatable
 from .generic import FORMATS, guess_format
 
 try:
@@ -18,6 +19,7 @@ try:
 except ImportError:  # thư viện tùy chọn
     UnityPy = None
 
+_EN_COLS = {"english", "en", "eng", "en_us", "enus", "text_en", "en_text", "englishtext"}
 _LOC_HINTS = ("loc", "lang", "text", "string", "dialog", "i18n", "translation", "english", "_en", "en_")
 
 
@@ -184,12 +186,50 @@ def _script_like(orig, out: bytes):
     return out if isinstance(orig, bytes) else out.decode("utf-8", "surrogateescape")
 
 
+_WORDS = re.compile(r"[A-Za-z]{2,}[^\n]*[ \n][A-Za-z]{2,}")
+# chuỗi của lập trình viên: tên kiểu .NET, "Executing Moon.X", định danh camelCase/có số, đường dẫn
+_CODEY = re.compile(r"Version=|PublicKeyToken|Culture=|^Executing |\b[A-Z]\w+\.[A-Z]\w+|\b[a-z]+[A-Z][A-Za-z]*\d|"
+                    r"\b\w+_\w+\b|[/\\]\w+[/\\]|\.(?:prefab|asset|png|unity|cs)\b")
+_CTRL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+
+
+def raw_strings(raw: bytes, max_len: int = 8000) -> list[tuple[int, int, str]]:
+    """Chuỗi Unity (độ dài int32 + UTF-8 + đệm về bội số 4) trông như câu tiếng Anh: [(đầu, cuối, chuỗi)]."""
+    from ..optimize import looks_english
+    out, i, n = [], 0, len(raw)
+    while i + 4 <= n:
+        (ln,) = struct.unpack_from("<i", raw, i)
+        if 4 <= ln <= max_len and i + 4 + ln <= n:
+            try:
+                s = raw[i + 4:i + 4 + ln].decode("utf-8")
+            except UnicodeDecodeError:
+                s = None
+            if s and _WORDS.search(s) and not _CTRL.search(s):
+                end = i + 4 + ln
+                end += (-end) % 4
+                if is_translatable(s) and looks_english(s) and not _CODEY.search(s):
+                    out.append((i, end, s))
+                i = end
+                continue
+        i += 4
+    return out
+
+
+def _aligned_string(s: str) -> bytes:
+    b = s.encode("utf-8")
+    return struct.pack("<i", len(b)) + b + b"\0" * ((-len(b)) % 4)
+
+
 class UnityAssetsHandler(Handler):
     """Mỗi TextAsset hợp lệ được xử lý bằng bộ đọc JSON/CSV/XML/PO tương ứng.
     TextAsset bị mã hóa (AES, base64...) được giải mã bằng khóa tự tìm trong code game (xem crypto.py)."""
     name = "unity-assets"
 
-    def __init__(self):
+    def __init__(self, sheets: bool = False, raw: bool = False):
+        self.sheets = sheets                # đọc cả bảng dữ liệu MonoBehaviour (dòng = mã câu, cột = ngôn ngữ)
+        self.raw = raw                      # đọc thẳng chuỗi trong MonoBehaviour (không cần sơ đồ dữ liệu)
+        self.sheet_rows = 0
+        self.sheet_vi = 0
         self.ciphers: dict[str, str] = {}   # tên TextAsset -> kiểu mã hóa đã giải ("" nếu không mã hóa)
         self.vietnamese: set[str] = set()   # TextAsset "tiếng Anh" nhưng nội dung đã là tiếng Việt
 
@@ -203,6 +243,25 @@ class UnityAssetsHandler(Handler):
         if self.vietnamese:
             out.append(f"{len(self.vietnamese)}/{len(self.ciphers)} file chữ tiếng Anh đã chứa tiếng Việt: "
                        "game có thể đã được Việt hóa trước đó.")
+        if self.sheet_vi and self.sheet_vi * 5 >= self.sheet_rows:
+            out.append(f"{self.sheet_vi:,}/{self.sheet_rows:,} dòng tiếng Anh trong bảng dữ liệu đã là tiếng Việt: "
+                       "game có thể đã được Việt hóa trước đó.")
+        return out
+
+    @staticmethod
+    def _sheet_fields(tree: dict) -> list[tuple[str, str, str | None]]:
+        """Trường dạng danh sách dòng có cột tiếng Anh: [(tên trường, tên cột tiếng Anh, tên cột mã câu)]."""
+        out = []
+        for field, rows in tree.items():
+            if not isinstance(rows, list) or not rows or not isinstance(rows[0], dict):
+                continue
+            cols = rows[0]
+            en = next((k for k in cols if isinstance(cols[k], str) and k.lower() in _EN_COLS), None)
+            if not en:
+                continue
+            key = next((k for k in cols if k.lower() in ("name", "key", "id", "term", "code", "textid", "keyname")
+                        and isinstance(cols[k], (str, int))), None)
+            out.append((field, en, key))
         return out
 
     def _iter(self, env, path: Path):
@@ -241,9 +300,29 @@ class UnityAssetsHandler(Handler):
                     yield ("text", obj, data, name, script, fmt, codec)
             elif tname == "MonoBehaviour":
                 try:
-                    if obj.peek_name() != "I2Languages":
-                        continue
-                except Exception:
+                    mb_name = obj.peek_name() or ""
+                except Exception:          # Unity cũ: không đọc nhanh được tên
+                    mb_name = ""
+                is_i2 = mb_name == "I2Languages"
+                if not is_i2:
+                    if self.sheets:
+                        try:
+                            tree = obj.read_typetree()
+                        except Exception:
+                            tree = None
+                        fields = self._sheet_fields(tree) if tree else []
+                        if fields:
+                            yield ("sheet", obj, tree, tree.get("m_Name", ""), None, fields, None)
+                            continue
+                    if self.raw:
+                        try:
+                            raw = obj.get_raw_data()
+                        except Exception:
+                            continue
+                        name = mb_name.encode("utf-8", "replace").decode("utf-8")
+                        found = raw_strings(raw)
+                        if found:
+                            yield ("raw", obj, raw, name, None, found, None)
                     continue
                 try:
                     tree = obj.read_typetree()
@@ -273,9 +352,29 @@ class UnityAssetsHandler(Handler):
                 ex, _ = FORMATS[fmt]
                 try:
                     for k, s, c in ex(script):
+                        if c and language_of_name(str(c)) == "other":   # dòng/cột của ngôn ngữ khác
+                            continue
                         units.append(TextUnit(file=path, key=f"{name}:{k}", source=s, context=c or name))
                 except Exception:
                     continue
+            elif kind == "raw":
+                for off, _end, s in fmt:
+                    units.append(TextUnit(file=path, key=f"raw:{obj.path_id}:{off}", source=s, context=name))
+            elif kind == "sheet":
+                for field, en, key in fmt:
+                    for i, row in enumerate(data[field]):
+                        s = row.get(en)
+                        if not isinstance(s, str) or not s.strip():
+                            continue
+                        self.sheet_rows += 1
+                        if looks_vietnamese(s):
+                            self.sheet_vi += 1
+                            continue
+                        if not is_translatable(s):
+                            continue
+                        rid = str(row.get(key, i)) if key else str(i)
+                        units.append(TextUnit(file=path, key=f"sheet:{name}:{field}:{i}", source=s,
+                                              context=f"{name} / {rid}"))
             else:
                 terms, en = self._i2_terms(data)
                 for t in terms:
@@ -300,6 +399,27 @@ class UnityAssetsHandler(Handler):
                         out = codec.encode(out)
                     data.m_Script = _script_like(data.m_Script, out)
                     data.save()
+                    changed = True
+            elif kind == "raw":
+                out, last = bytearray(), 0
+                for off, end, s in fmt:
+                    t = translations.get(s)
+                    if t and t != s:
+                        out += data[last:off] + _aligned_string(t)
+                        last = end
+                if last:
+                    obj.set_raw_data(bytes(out + data[last:]))
+                    changed = True
+            elif kind == "sheet":
+                touched = False
+                for field, en, _key in fmt:
+                    for row in data[field]:
+                        s = row.get(en)
+                        if isinstance(s, str) and s in translations and translations[s] != s:
+                            row[en] = translations[s]
+                            touched = True
+                if touched:
+                    obj.save_typetree(data)
                     changed = True
             else:
                 terms, en = self._i2_terms(data)

@@ -78,6 +78,35 @@ def _split_ws(s: str) -> tuple[str, str, str]:
     return s[:i], core, s[i + len(core):]
 
 
+RAW_MIN = 500   # đủ chữ từ nguồn chuẩn thì không đọc chuỗi thô trong MonoBehaviour (dễ dính tên sự kiện nội bộ)
+
+
+def extract_all(targets, log=lambda m: None) -> list[TextUnit]:
+    """Đọc mọi đích. Với Unity: đọc nguồn chuẩn trước (TextAsset, I2, bảng dữ liệu); chỉ khi quá ít chữ mới
+    bật đọc chuỗi thô trong MonoBehaviour (vd. Ori). Đích nào không dùng chuỗi thô thì khi ghi cũng không đụng tới."""
+    raw_handlers = [t for t in targets if getattr(t.handler, "raw", False)]
+    for t in raw_handlers:
+        t.handler.raw = False
+
+    def run(ts):
+        out = []
+        for t in ts:
+            try:
+                out += t.handler.extract(t.path)
+            except Exception as e:  # file hỏng hoặc định dạng lạ: bỏ qua, không dừng cả quy trình
+                log(f"Không đọc được {t.path.name}: {e}")
+        return out
+    units = run(targets)
+    if raw_handlers and len({u.source for u in units if u.file in {t.path for t in raw_handlers}}) < RAW_MIN:
+        for t in raw_handlers:
+            t.handler.raw = True
+        extra = [u for u in run(raw_handlers) if u.key.startswith("raw:")]
+        if extra:
+            log(f"Đọc thêm {len(extra)} chuỗi nằm trực tiếp trong dữ liệu Unity (MonoBehaviour).")
+        units += extra
+    return units
+
+
 class Pipeline:
     def __init__(self, name: str, root: Path, key: str, settings: Settings, *, tm: TranslationMemory | None = None,
                  translator: Translator | None = None, log=print, progress=None, genres: str = "",
@@ -115,14 +144,7 @@ class Pipeline:
             self.log("• " + n)
         if info.paks and not info.targets:
             self._unpack_paks(info)
-        units: list[TextUnit] = []
-        for t in info.targets:
-            try:
-                got = t.handler.extract(t.path)
-            except Exception as e:  # file hỏng hoặc định dạng lạ: bỏ qua, không dừng cả quy trình
-                self.log(f"Không đọc được {t.path.name}: {e}")
-                continue
-            units += got
+        units = extract_all(info.targets, self.log)
         for t in info.targets:  # ghi chú của bộ đọc: đã giải mã gì, game đã có tiếng Việt chưa...
             for n in getattr(t.handler, "notes", None) or []:
                 if n not in info.notes:

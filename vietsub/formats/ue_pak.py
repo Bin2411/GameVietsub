@@ -376,14 +376,69 @@ def find_english_locres(paks: list[Path], game_root: Path) -> tuple[dict[str, Lo
     return found, notes
 
 
+def find_text_assets(paks: list[Path]) -> list[LocresSource]:
+    """Asset (.uexp) có thể chứa FText: DataTable, StringTable, Blueprint giao diện... (xem ue_assets.py)."""
+    from .ue_assets import pick_text_assets
+    out: dict[str, LocresSource] = {}
+    for p in sorted(paks, key=_pak_priority):
+        if p.name == PATCH_NAME:
+            continue
+        try:
+            info = read_index(p)
+        except (PakError, OSError, struct.error, ValueError):
+            continue
+        if info.encrypted_index:
+            continue
+        for e in pick_text_assets(info.entries):
+            out[e.path] = LocresSource(p, e, info)
+    return list(out.values())
+
+
+def _placeholder(text: str) -> bool:
+    """Chữ mẫu trong trình thiết kế giao diện (WWWW, XXXX, aaaa) chứ không phải chữ thật."""
+    letters = {c for c in text if c.isalpha()}
+    return len(letters) <= 1 and len(text.strip()) >= 3
+
+
 class UnrealPakHandler:
-    """Đọc .locres tiếng Anh từ các gói .pak gốc; ghi bản dịch vào gói vá zz_GameVietsub_P.pak."""
+    """Đọc .locres tiếng Anh và FText trong asset từ các gói .pak gốc; ghi bản dịch vào gói vá zz_GameVietsub_P.pak."""
     name = "unreal-pak"
 
-    def __init__(self, sources: dict[str, LocresSource], game_root: Path):
+    def __init__(self, sources: dict[str, LocresSource], game_root: Path, assets: list[LocresSource] | None = None):
         self.sources = sources
+        self.assets = assets or []
         self.game_root = game_root
         self.notes: list[str] = []
+        self._scan = None
+
+    def _read_asset(self, src) -> bytes:
+        if hasattr(src, "read"):                      # package trong IoStore (.ucas)
+            return src.read(self.game_root)
+        return read_file(src.info, src.entry, self.game_root)
+
+    def _scan_assets(self):
+        """FText "Base" (ghi được qua Game.locres) và hàng đa ngôn ngữ trong asset tự làm (chỉ đọc)."""
+        if self._scan is not None:
+            return self._scan
+        from .ue_assets import is_english, plausible_ftext, scan_ftexts, scan_lang_rows
+        ftexts: dict[tuple[str, str], str] = {}
+        rows: list[tuple[str, int, str, str]] = []
+        for src in self.assets:
+            try:
+                data = self._read_asset(src)
+            except Exception:
+                continue
+            io = hasattr(src, "read")
+            for ns, key, text in scan_ftexts(data):
+                if is_english(text) and (not io or plausible_ftext(ns, key)) and not _placeholder(text):
+                    ftexts[(ns, key)] = text
+            if io:
+                rows += [(src.entry.path, off, key, text) for off, key, text in scan_lang_rows(data)]
+        self._scan = (ftexts, rows)
+        return self._scan
+
+    def _ftexts(self) -> dict[tuple[str, str], str]:
+        return self._scan_assets()[0]
 
     def _load(self, src: LocresSource):
         from .unreal import Locres
@@ -403,6 +458,23 @@ class UnrealPakHandler:
                     if is_translatable(e.text):
                         units.append(TextUnit(file=path, key=f"{vpath}|{ns.name}/{e.key}", source=e.text,
                                               context=ns.name or ""))
+        have = {(ns.name, e.key) for vpath, src in self.sources.items() for ns in self._load(src).namespaces
+                for e in ns.entries} if self.assets else set()
+        n = 0
+        for (ns, key), text in self._ftexts().items():
+            if (ns, key) not in have and is_translatable(text):
+                units.append(TextUnit(file=path, key=f"ftext|{ns}|{key}", source=text, context=f"{ns} / {key}"))
+                n += 1
+        if n:
+            self.notes.append(f"Đọc {n:,} câu nằm trong DataTable/asset của game (FText); bản dịch ghi vào Game.locres.")
+        rows = self._scan_assets()[1]
+        for pkg, off, key, text in rows:
+            if is_translatable(text):
+                units.append(TextUnit(file=path, key=f"row|{pkg}|{off}", source=text,
+                                      context=key or pkg.rsplit("/", 1)[-1]))
+        if rows:
+            self.notes.append(f"Đọc {len(rows):,} câu trong bảng chữ đa ngôn ngữ tự làm của game (IoStore). "
+                              "Bản này chưa ghi được loại này vào game; bản dịch được giữ trong bộ nhớ dịch.")
         if oodle_source:
             self.notes.append(f"Giải nén Oodle bằng thư viện {oodle_source.name} có sẵn trong {oodle_source.parent.name}.")
         return units
@@ -419,8 +491,37 @@ class UnrealPakHandler:
                         changed = True
             if changed:
                 files[vpath] = loc.dump()
+        if self.assets:
+            self._write_ftexts(files, translations)
         if not files:
             return False
         mount = "../../../"
         write_patch_pak(path, files, mount)
         return True
+
+    def _write_ftexts(self, files: dict[str, bytes], translations) -> None:
+        """FText không sửa trong asset mà thêm vào Game.locres (văn hóa en): Unreal tra theo namespace + key
+        và chỉ dùng bản dịch khi mã băm câu gốc khớp, nên câu game đổi sau này tự quay về tiếng Anh."""
+        from .unreal import LocEntry, Locres, LocNamespace
+        from .ue_assets import locres_path, source_hash
+        src_of = self._ftexts()
+        todo = {k: translations[t] for k, t in src_of.items() if t in translations and translations[t] != t}
+        if not todo:
+            return
+        target = locres_path(self.assets[0].entry.path)
+        if target in files:
+            loc = Locres.load(files[target])
+        elif target in self.sources:
+            loc = self._load(self.sources[target])
+        else:
+            loc = Locres(1, [])
+        loc.version = 1                       # bản 1 không cần mã băm key; game tự tính lại khi nạp
+        spaces = {ns.name: ns for ns in loc.namespaces}
+        for (ns, key), text in todo.items():
+            space = spaces.get(ns)
+            if space is None:
+                space = spaces[ns] = LocNamespace(ns, 0)
+                loc.namespaces.append(space)
+            space.entries = [e for e in space.entries if e.key != key]
+            space.entries.append(LocEntry(key, 0, source_hash(src_of[(ns, key)]), text))
+        files[target] = loc.dump()

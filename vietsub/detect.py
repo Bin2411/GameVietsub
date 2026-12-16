@@ -7,7 +7,7 @@ from pathlib import Path
 
 from collections import Counter
 
-from .formats import fromsoft, larian, ue_pak
+from .formats import addressables, dotnet_res, fromsoft, godot, klei, larian, ue_iostore, ue_pak, w3strings, xnb
 from .formats import unity as unity_mod
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
@@ -171,6 +171,7 @@ def _detect(root: Path) -> EngineInfo:
     # ---------------- Unity
     data_dirs = [p for p in root.iterdir() if p.is_dir() and p.name.endswith("_Data")] if root.is_dir() else []
     if "unityplayer.dll" in names or any((d / "globalgamemanagers").exists() or (d / "data.unity3d").exists()
+                                         or (d / "mainData").exists() or (d / "level0").exists()   # Unity 4-5 cũ
                                          for d in data_dirs):
         info = EngineInfo("Unity", root)
         if "gameassembly.dll" in names:
@@ -178,12 +179,21 @@ def _detect(root: Path) -> EngineInfo:
         for d in data_dirs:
             info.targets += _loose_text_targets(d / "StreamingAssets", info=info) if (d / "StreamingAssets").is_dir() else []
             assets = [p for p in d.glob("*.assets")] + [p for p in d.glob("data.unity3d")]
+            assets += [p for p in d.glob("level*") if re.fullmatch(r"level\d+", p.name)]   # cảnh: chữ gắn trong cảnh
             if (d / "StreamingAssets").is_dir():
                 assets += [p for p in (d / "StreamingAssets").rglob("*.bundle")
                            if _LOC_NAME.search(p.stem) and p.stat().st_size < 200e6]
             if unity_mod.available():
-                info.targets += [Target(p, unity_mod.UnityAssetsHandler()) for p in assets
+                info.targets += [Target(p, unity_mod.UnityAssetsHandler(raw=True)) for p in assets
                                  if p.stat().st_size < 1.5e9]
+                aa = d / "StreamingAssets" / "aa"
+                if (aa / "catalog.json").exists():     # Addressables: bundle tên băm, tìm bảng chữ qua mục lục
+                    have = {t.path for t in info.targets}
+                    found, crc = addressables.text_bundles(aa)
+                    info.targets += [Target(p, unity_mod.UnityAssetsHandler(sheets=True, raw=True)) for p in found
+                                     if p not in have and p.stat().st_size < 400e6]
+                    if crc:
+                        info.warnings.append(f"{crc} bundle chữ có kiểm tra CRC nên app không sửa được.")
             else:
                 info.warnings.append("Chưa cài thư viện UnityPy nên chỉ đọc được file chữ rời.")
             ac = d / "Managed" / "Assembly-CSharp.dll"
@@ -206,14 +216,18 @@ def _detect(root: Path) -> EngineInfo:
             (root / "Engine" / "Binaries").is_dir():
         info = EngineInfo("Unreal Engine", root)
         info.targets = [t for t in _loose_text_targets(root, info=info) if isinstance(t.handler, LocresHandler)]
-        if any(p.suffix.lower() == ".utoc" for p in _walk(root)):
+        utocs = [p for p in _walk(root) if p.suffix.lower() == ".utoc"]
+        if utocs:
             info.notes.append("Game dùng IoStore (UE5); file .locres vẫn nằm trong .pak.")
         sources, pak_notes = ue_pak.find_english_locres(paks, root)
         info.notes += pak_notes
-        if sources:
-            dirs = Counter(s.pak.parent for s in sources.values())
+        assets = ue_pak.find_text_assets(paks)
+        for d in sorted({p.parent for p in utocs}):
+            assets += ue_iostore.find_io_text_assets(d)
+        if sources or assets:
+            dirs = Counter(s.pak.parent for s in [*sources.values(), *assets])
             patch = dirs.most_common(1)[0][0] / ue_pak.PATCH_NAME
-            info.targets.append(Target(patch, ue_pak.UnrealPakHandler(sources, root)))
+            info.targets.append(Target(patch, ue_pak.UnrealPakHandler(sources, root, assets)))
             info.notes.append(f"Đọc {len(sources)} file .locres tiếng Anh trong gói .pak; bản dịch được ghi vào "
                               f"gói vá {ue_pak.PATCH_NAME} (xóa gói này là về bản gốc).")
         elif paks:
@@ -225,13 +239,58 @@ def _detect(root: Path) -> EngineInfo:
         return info
 
     # ---------------- Godot
-    if any(p.suffix.lower() == ".pck" for p in root.iterdir() if p.is_file()) or (root / "project.godot").exists():
+    pcks = godot.find_pck(root) if root.is_dir() else []
+    if pcks or (root / "project.godot").exists():
         info = EngineInfo("Godot", root)
         info.targets = _loose_text_targets(root, info=info)
-        if not (root / "project.godot").exists():
-            info.warnings.append("Dữ liệu Godot nằm trong file .pck. Cần giải nén bằng GDRE Tools rồi trỏ app vào "
-                                 "thư mục đã giải nén; sau đó đóng gói lại.")
+        info.targets += [Target(p, godot.GodotPckHandler()) for p in pcks if p.stat().st_size < 4e9]
+        if pcks:
+            info.notes.append("Đọc file dịch (.translation) tiếng Anh trong gói .pck của Godot; bản dịch được nối "
+                              "vào cuối gói (file gốc được sao lưu trước).")
         info.fonts = find_font_files(root)
+        return info
+
+    # ---------------- REDengine 3 (The Witcher 3): content/**/en.w3strings
+    if (root / "content" / "content0").is_dir() and w3strings.english_files(root):
+        info = EngineInfo("REDengine 3 (The Witcher 3)", root)
+        target = root / "mods" / "modGameVietsub" / "content" / "en.w3strings"
+        info.targets = [Target(target, w3strings.W3StringsHandler(w3strings.english_files(root)))]
+        info.notes.append("Bản dịch được ghi thành mod \"modGameVietsub\" trong thư mục mods của game "
+                          "(đè lên chữ tiếng Anh, xóa thư mục mod là về bản gốc). Chọn ngôn ngữ chữ English.")
+        return info
+
+    # ---------------- Klei (Don't Starve Together): strings.pot trong scripts.zip
+    if (root / "data" / "databundles" / "scripts.zip").exists() and klei.dst_pot(root):
+        info = EngineInfo("Klei (Don't Starve)", root)
+        target = root / "mods" / "GameVietsub" / "vietnamese.po"
+        info.targets = [Target(target, klei.KleiPoHandler(root))]
+        info.notes.append("Bản dịch được ghi thành mod ngôn ngữ \"GameVietsub\" trong thư mục mods của game; "
+                          "vào game: Mods > bật GameVietsub (mod chỉ chạy ở máy bạn).")
+        return info
+
+    # ---------------- XNA/MonoGame (Stardew Valley): từ điển chuỗi trong Content/*.xnb
+    if xnb.is_stardew(root):
+        info = EngineInfo("MonoGame (Stardew Valley)", root)
+        target = root / "Mods" / "[CP] GameVietsub" / "content.json"
+        info.targets = [Target(target, xnb.XnbContentPatcherHandler(root / "Content"))]
+        info.notes.append("Bản dịch được ghi thành gói Content Patcher \"[CP] GameVietsub\" trong thư mục Mods "
+                          "(không sửa file game). Cần SMAPI + Content Patcher, chơi bằng ngôn ngữ English.")
+        if not (root / "Mods" / "ContentPatcher").is_dir():
+            info.warnings.append("Chưa thấy SMAPI/Content Patcher trong thư mục Mods: cần cài để bản dịch có hiệu lực.")
+        others = [d.name for d in (root / "Mods").glob("*") if d.is_dir() and "vietnam" in d.name.lower()]
+        if others:
+            info.notes.append(f"Đã có mod Việt hóa khác ({', '.join(others)}); khi chọn ngôn ngữ của mod đó, "
+                              "bản dịch của app sẽ không hiện.")
+        return info
+
+    # ---------------- XNA/FNA .NET (Terraria): file JSON ngôn ngữ nhúng trong .exe
+    if "terraria.exe" in names:
+        info = EngineInfo("XNA/.NET (Terraria)", root)
+        pack = dotnet_res.terraria_pack_dir() / "pack.json"
+        info.targets = [Target(pack, dotnet_res.DotnetJsonResourceHandler(root / "Terraria.exe"))]
+        info.notes.append("Chữ của Terraria nằm trong Terraria.exe. Bản dịch được ghi thành gói tài nguyên "
+                          f"\"GameVietsub\" ({pack.parent}); vào game: Workshop > Resource Packs để bật, "
+                          "rồi chọn ngôn ngữ English.")
         return info
 
     # ---------------- Các engine chưa hỗ trợ

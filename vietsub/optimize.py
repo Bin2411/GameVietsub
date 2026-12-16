@@ -122,6 +122,25 @@ def english_words() -> set[str]:
     return _EN
 
 
+def looks_english(s: str, min_ratio: float = 0.6) -> bool:
+    """Câu mà phần lớn từ là từ tiếng Anh (để lọc câu của ngôn ngữ khác nằm lẫn trong dữ liệu game)."""
+    words = re.findall(r"[A-Za-zÀ-ÿ']{2,}", re.sub(r"<[^>]*>|\[[^\]]*\]|\{[^}]*\}", " ", s))
+    if not words or re.search(r"[À-ÖØ-öø-ÿ]", s):
+        return False
+    low = [w.lower() for w in words]
+    foreign = sum(w in _FOREIGN for w in low)
+    if foreign and foreign >= sum(w in _EN_FUNC for w in low):
+        return False
+    return sum(is_english_word(w) for w in words) >= min_ratio * len(words)
+
+
+# từ chức năng rất hay gặp của Pháp/Tây Ban Nha/Ý/Đức/Bồ Đào Nha mà không phải từ tiếng Anh
+_FOREIGN = set("""le la les des du une et est pas avec sur dans pour plus vous votre nous mais ou
+el los las una del que por para con muy esta este pulsa presiona il di che gli della delle premi sei
+und der das mit ein eine nicht zu auf für ist ich sie wir drücke não com uma em seu sua você ao aos pressione""".split())
+_EN_FUNC = set("the a an to of and you your is are in on with for this that it be at by from or not".split())
+
+
 def is_english_word(w: str) -> bool:
     """Từ tiếng Anh bình thường, kể cả dạng số nhiều / -ed / -ing / -er / -ly."""
     en = english_words()

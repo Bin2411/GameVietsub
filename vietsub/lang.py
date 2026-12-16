@@ -22,7 +22,8 @@ OTHER_FULL = {
     "italiano", "japanese", "korean", "koreana", "latvian", "lithuanian", "malay", "norwegian", "persian",
     "polish", "polski", "portuguese", "brazilian", "romanian", "russian", "serbian", "slovak", "slovenian",
     "spanish", "espanol", "español", "latam", "swedish", "thai", "turkish", "ukrainian", "welsh",
-    "japan", "korea", "china", "taiwan", "mexican",
+    "japan", "korea", "china", "taiwan", "mexican", "germany", "france", "italy", "spain", "russia", "turkey",
+    "poland", "chinesetraditional", "chinesesimplified", "portuguesebrazil",
 }
 # Mã ngôn ngữ 2-3 chữ (chỉ tính khi đứng thành một "từ" riêng ở đầu/cuối tên)
 OTHER_CODES = {
