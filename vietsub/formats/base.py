@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import codecs
+import contextlib
+import threading
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,11 +94,24 @@ def is_translatable(s: str) -> bool:
         # một từ đơn: chỉ dịch nếu trông như từ ngữ tự nhiên (Viết Hoa hoặc thường, không có _ . / số lẫn)
         if re.search(r"[_./\\:#@$0-9]", t) or re.search(r"[a-z][A-Z]", t):
             return False
-    if _VI_MARKS.search(t):  # đã là tiếng Việt
+    if _VI_MARKS.search(t) and not getattr(_reading, "vi", False):  # đã là tiếng Việt
         return False
     if has_non_latin(t):  # chỉ dịch từ tiếng Anh: bỏ chữ Trung, Nhật, Hàn, Nga, Thái...
         return False
     return True
+
+
+_reading = threading.local()
+
+
+@contextlib.contextmanager
+def reading_vietnamese():
+    """Đọc file tiếng Việt chính thức của game (để đối chiếu theo mã câu): không bỏ qua câu có dấu."""
+    _reading.vi = True
+    try:
+        yield
+    finally:
+        _reading.vi = False
 
 
 def classify(s: str, short_max: int = 40) -> str:

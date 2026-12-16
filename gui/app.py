@@ -1782,9 +1782,12 @@ class MainWindow(QMainWindow):
         e, units = plan.estimate, plan.units
         nfiles = len({u.file for u in units})
         self.p_lines.set(f"{len(units):,}")
-        free = plan.from_tm + plan.from_dict + plan.kept_names
+        free = plan.from_tm + plan.from_dict + plan.kept_names + plan.from_official
         self.p_free.set(f"{free:,}", theme.GREEN if free else theme.TEXT)
-        self.p_free.setToolTip(f"{plan.from_dict:,} câu phổ biến (menu, nút, câu thoại ngắn) dịch bằng từ điển có sẵn"
+        self.p_free.setToolTip((f"{plan.from_official:,} câu lấy từ bản tiếng Việt chính thức của game (app chỉ dịch "
+                                f"phần còn thiếu; {plan.official_terms:,} thuật ngữ chính thức được dặn AI dùng đúng)\n"
+                                if plan.from_official else "") +
+                               f"{plan.from_dict:,} câu phổ biến (menu, nút, câu thoại ngắn) dịch bằng từ điển có sẵn"
                                f"\n{plan.kept_names:,} tên riêng (nhân vật, quái, địa danh) giữ nguyên"
                                f"\n{plan.from_tm:,} câu đã dịch trước đây (bộ nhớ dịch)\nKhông tốn tiền.")
         self.p_todo.set(f"{e.items:,}", theme.GOLD if e.items else theme.GREEN)

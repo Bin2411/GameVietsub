@@ -1,6 +1,7 @@
 """Toàn bộ quy trình: quét -> trích chữ -> lọc trùng + bộ nhớ dịch -> ước tính -> dịch -> kiểm tra -> ghi file."""
 from __future__ import annotations
 
+import re
 import shutil
 import threading
 from collections import defaultdict
@@ -14,7 +15,7 @@ from .config import Settings
 from .cost import THINKING_OVERHEAD, Budget, Estimate, cost_usd, est_output_tokens, est_tokens
 from .detect import EngineInfo, Target, detect
 from .fonts import check_font_file, replace_font
-from .formats.base import TextUnit, classify
+from .formats.base import TextUnit, classify, reading_vietnamese
 from .formats.renpy import RenpyHandler
 from .formats.unreal import LocresHandler, find_repak, repak_pack, repak_unpack
 from .paths import data_dir, tools_dir
@@ -32,6 +33,7 @@ class Item:
     translation: str | None = None
     nums: list[str] = field(default_factory=list)        # số đã thay bằng ⟦i⟧ trong mẫu (optimize.number_template)
     group: list["Item"] = field(default_factory=list)    # chuỗi khác chỉ ở con số, dùng chung bản dịch mẫu
+    official: str | None = None                          # bản dịch có sẵn trong file tiếng Việt chính thức của game
 
 
 @dataclass
@@ -45,6 +47,8 @@ class Plan:
     system_prompt: str
     from_dict: int = 0          # câu phổ biến (menu, nút, câu thoại ngắn) dịch bằng từ điển có sẵn, miễn phí
     kept_names: int = 0         # chuỗi chỉ là tên riêng: giữ nguyên tiếng Anh, không gửi AI
+    from_official: int = 0      # câu lấy từ bản tiếng Việt chính thức có sẵn trong game (chỉ dịch phần còn thiếu)
+    official_terms: int = 0     # thuật ngữ của bản chính thức đưa vào hướng dẫn cho AI
 
 
 @dataclass
@@ -128,9 +132,76 @@ class Pipeline:
                         info.flags.add("vi")
         files = len({u.file for u in units})
         self.log(f"Tìm thấy {len(units)} chuỗi trong {files} file.")
+        self._attach_official(info, units)
         for w in info.warnings:
             self.log("⚠ " + w)
         return info, units
+
+    # ------------------------------------------------------------------ bản tiếng Việt chính thức có sẵn
+    @staticmethod
+    def _vi_sibling(path: Path) -> Path | None:
+        """File tiếng Việt ứng với file tiếng Anh: English.json -> Vietnamese.json, en/ui.json -> vi/ui.json."""
+        from .lang import language_of_name
+        for q in path.parent.glob("*" + path.suffix):
+            if q != path and language_of_name(q.stem, strict=True) == "vi":
+                return q
+        parts = list(path.parts)
+        for i in range(len(parts) - 2, max(len(parts) - 5, 0), -1):
+            if language_of_name(parts[i], strict=True) == "en":
+                for vi in ("vi", "vn", "vi-VN", "vi_VN", "Vietnamese", "vietnamese"):
+                    q = Path(*parts[:i], vi, *parts[i + 1:])
+                    if q.exists():
+                        return q
+        return None
+
+    def _attach_official(self, info: EngineInfo, units: list[TextUnit]) -> None:
+        """Gắn bản dịch chính thức (theo đúng mã câu) vào từng chuỗi: app chỉ cần dịch phần game còn thiếu."""
+        by_file: dict[Path, list[TextUnit]] = {}
+        for u in units:
+            by_file.setdefault(u.file, []).append(u)
+        handlers = {t.path: t.handler for t in info.targets}
+        for f, us in by_file.items():
+            h = handlers.get(f)
+            vi_path = self._vi_sibling(f) if h else None
+            if not vi_path:
+                continue
+            try:
+                with reading_vietnamese():
+                    vi = {u.key: u.source for u in h.extract(vi_path)}
+            except Exception:
+                continue
+            got = 0
+            for u in us:
+                t = vi.get(u.key)
+                if t and t.strip() and t.strip() != u.source.strip():   # giống tiếng Anh = bản chính thức còn thiếu
+                    u.meta["official_vi"] = t
+                    got += 1
+            if got and got >= len(us) // 5:                              # khớp mã câu đủ nhiều mới tin
+                info.flags.add("official")
+                n = f"Dùng {got:,}/{len(us):,} câu của bản tiếng Việt chính thức ({vi_path.name}); chỉ dịch phần còn thiếu."
+                info.notes.append(n)
+                self.log("• " + n)
+            else:
+                for u in us:
+                    u.meta.pop("official_vi", None)
+
+    @staticmethod
+    def _official_glossary(items: dict, todo: list) -> list[str]:
+        """Thuật ngữ của bản chính thức (tên vật phẩm, sinh vật, địa danh...) xuất hiện trong các câu còn phải dịch."""
+        terms = {}
+        for it in items.values():
+            off = it.official
+            if not off or len(it.core) > 40 or len(it.core.split()) > 4 or "\n" in it.core:
+                continue
+            if not it.core[:1].isupper() or it.core.rstrip()[-1:] in ".!?:":
+                continue
+            terms[it.core] = off
+        if not terms or not todo:
+            return []
+        text = "\n".join(it.core for it in todo).lower()
+        out = [f"{en} = {vi}" for en, vi in sorted(terms.items(), key=lambda kv: -len(kv[0]))
+               if re.search(r"(?<![a-z])" + re.escape(en.lower()) + r"(?![a-z])", text)]
+        return out[:200]
 
     def _unpack_paks(self, info: EngineInfo) -> None:
         repak = find_repak(tools_dir())
@@ -160,8 +231,19 @@ class Pipeline:
             kind = u.kind if u.kind in ("short", "long") else classify(core, self.s.short_max_chars)
             prot, found = placeholders.protect(core)
             items[core] = Item(core, kind, u.context, prot, found)
+            off = u.meta.get("official_vi")
+            if off:
+                ol, ocore, _ = _split_ws(off)
+                items[core].official = ocore
+        from_official = 0
+        for it in items.values():
+            if it.official:
+                it.translation = it.official
+                from_official += 1
         from_tm = 0
         for it in items.values():
+            if it.translation is not None:
+                continue
             t = self.tm.get(it.core, self.key, it.kind)
             if t is not None:
                 it.translation = t
@@ -196,15 +278,23 @@ class Pipeline:
                 chars += len(it.protected)
             if cur:
                 batches.append((model, cur))
-        ctx = GameContext(self.name, info.engine, self.genres, self.description, self.glossary(), names)
+        terms = self._official_glossary(items, todo)
+        gloss = self.glossary()
+        if terms:
+            gloss = (gloss.strip() + "\n" if gloss.strip() else "") + "\n".join(terms)
+        vi_terms = list(dict.fromkeys(t for tg in info.targets for t in getattr(tg.handler, "terms", None) or []))
+        ctx = GameContext(self.name, info.engine, self.genres, self.description, gloss, names, vi_terms[:600])
         system = build_system_prompt(ctx)
         est = self._estimate(batches, system)
+        if from_official:
+            self.log(f"{from_official:,} chuỗi lấy từ bản tiếng Việt chính thức; {len(terms)} thuật ngữ chính thức "
+                     "được đưa vào hướng dẫn cho AI.")
         self.log(f"{len(items)} chuỗi khác nhau; {from_tm} chuỗi đã có trong bộ nhớ dịch, {from_dict} câu phổ "
                  f"biến dịch bằng từ điển, {kept} tên riêng giữ nguyên (miễn phí); "
                  f"còn {len(todo) + merged} chuỗi cần dịch trong {len(batches)} lô"
                  + (f" ({merged} chuỗi chỉ khác con số dùng chung bản dịch)" if merged else "")
                  + (f"; {len(names)} tên riêng được giữ nguyên" if names else "") + ".")
-        return Plan(info, units, items, from_tm, batches, est, system, from_dict, kept)
+        return Plan(info, units, items, from_tm, batches, est, system, from_dict, kept, from_official, len(terms))
 
     @staticmethod
     def _group_numbers(todo: list[Item]) -> list[Item]:

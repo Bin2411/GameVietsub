@@ -7,7 +7,7 @@ from pathlib import Path
 
 from collections import Counter
 
-from .formats import larian, ue_pak
+from .formats import fromsoft, larian, ue_pak
 from .formats import unity as unity_mod
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
@@ -125,6 +125,21 @@ def _detect(root: Path) -> EngineInfo:
         info.fonts = [p for p in find_font_files(game) if "tl" not in p.parts]
         info.notes.append("Font mặc định của Ren'Py (DejaVuSans) có đủ chữ tiếng Việt.")
         info.targets += [t for t in _loose_text_targets(game, info=info) if t.path.suffix != ".rpy"]
+        return info
+
+    # ---------------- FromSoftware (Sekiro, Dark Souls 3...): chỉ khi đã có bản Việt hóa dạng Mod Engine
+    fs_game = fromsoft.fromsoft_game(root)
+    if fs_game:
+        info = EngineInfo(f"FromSoftware ({fs_game})", root)
+        msgs = fromsoft.modengine_msg_files(root)
+        info.targets = [Target(p, fromsoft.FmgBundleHandler()) for p in msgs]
+        if msgs:
+            info.notes.append("Game đang dùng bản Việt hóa dạng Mod Engine (thư mục mods): app chỉ dịch nốt phần "
+                              "còn sót và sửa trong thư mục mods, không đụng vào gói dữ liệu của game.")
+        else:
+            info.warnings.append("Chữ của game FromSoftware nằm trong gói dữ liệu mã hóa, app chưa đọc được. Nếu "
+                                 "có bản Việt hóa dạng Mod Engine, hãy cài vào game rồi quét lại: app sẽ dịch nốt "
+                                 "những câu bản đó còn sót.")
         return info
 
     # ---------------- Larian (Baldur's Gate 3, Divinity: Original Sin 2)

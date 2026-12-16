@@ -37,6 +37,7 @@ class GameContext:
     description: str = ""
     glossary: str = ""   # mỗi dòng: "Nguồn = Bản dịch"
     names: list[str] = field(default_factory=list)   # tên riêng app tự nhận ra trong chữ của game
+    vi_terms: list[str] = field(default_factory=list)  # tên riêng tiếng Việt bản Việt hóa có sẵn đã dùng
 
 
 def build_system_prompt(ctx: GameContext) -> str:
@@ -67,7 +68,11 @@ Rules:
 5. UI strings (menus, buttons, item names, stats) must be short and conventional: e.g. New Game -> Chơi mới,
    Continue -> Tiếp tục, Options/Settings -> Cài đặt, Quit -> Thoát, Save -> Lưu, Load -> Tải.
 6. Keep personal names and unique place names in their original form unless the glossary says otherwise.
-   Translate descriptive names (e.g. "Dark Forest" -> "Khu Rừng Bóng Tối").
+   Translate descriptive names (e.g. "Dark Forest" -> "Khu Rừng Bóng Tối", "Reaper Leviathan" -> "Thuỷ quái
+   Tử thần"). When a kept coined name refers to a thing (vehicle, machine, item, creature, building, faction) and
+   the player could not tell what it is, put a short Vietnamese type word before it on its first mention in an
+   item name or heading: "Cyclops" -> "Tàu ngầm Cyclops", "Prawn suit" -> "Bộ giáp Prawn", "Medkit" -> "Bộ sơ
+   cứu". Never add a type word to people's names, and never when the glossary already gives the translation.
 7. If an item is not human language (code, an ID, a file name), return it unchanged.
 8. Return exactly one translation per input item, with the same "id". Add no notes or explanations.""")
     if ctx.names:
@@ -75,6 +80,10 @@ Rules:
                      "named items). Keep the names of people, places and creatures exactly as written; if one of "
                      "these is actually a common game term or game mechanic (e.g. Stamina, Overheat), translate it "
                      "normally:\n" + ", ".join(ctx.names))
+    if ctx.vi_terms:
+        parts.append("This game already has a partial Vietnamese translation; you are filling in its missing lines. "
+                     "Match its style and reuse its Vietnamese names exactly whenever the English text refers to the "
+                     "same thing (e.g. an item, skill, place or character). Names it uses:\n" + "; ".join(ctx.vi_terms))
     if ctx.glossary.strip():
         parts.append("Glossary (always use these translations):\n" + ctx.glossary.strip())
     return "\n".join(parts)
