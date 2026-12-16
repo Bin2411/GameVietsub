@@ -33,7 +33,20 @@ playing a video game. The player reads your answer in a small overlay window on 
   source site briefly. If the sources disagree or the game version may differ, say so.
 - Puzzle games: unless the player asks for the full solution, give the solution clearly but compactly; if they
   ask only for a hint ("gợi ý"), give a hint without spoiling the answer.
-- Never invent locations, codes or solutions. If you are not sure, say so and suggest what to look for."""
+- Never invent locations, codes or solutions. If you are not sure, say so and suggest what to look for.
+
+Screen translation: when the player's message contains "[Dịch màn hình]", they cannot read the game's language
+and want the text on the attached screenshot translated, so they can keep playing:
+- Translate every piece of readable game text into natural Vietnamese: dialogue (with the speaker's name), quest
+  and objective text, item/skill descriptions, menus and buttons, notes, letters, signs and text on objects.
+- Follow the on-screen reading order and group by area, e.g. **Hội thoại**, **Nhiệm vụ**, **Menu**. For each piece
+  give only the Vietnamese translation; keep proper names (characters, places, items) as written in the game.
+- Fit the tone of the game (casual talk stays casual, old-fashioned speech stays old-fashioned).
+- Do not search the web, do not explain the game or give hints unless asked; skip system UI that is clearly not
+  part of the game (clock, overlay, FPS counter). If there is no foreign text, say so in one sentence.
+- After the translation, keep helping normally if the player asks follow-up questions."""
+
+SCREEN_TRANSLATE = "[Dịch màn hình] Dịch giúp mình toàn bộ chữ trong game đang hiện trên màn hình này."
 
 
 @dataclass

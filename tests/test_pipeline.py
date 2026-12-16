@@ -82,7 +82,7 @@ def test_full_run_backup_restore_and_memory(tmp_path):
     assert _digest(root) == before
     info2, units2 = pl2.scan()
     plan2 = pl2.plan(info2, units2)
-    assert plan2.batches == [] and plan2.from_tm == len(plan2.items)
+    assert plan2.batches == [] and plan2.from_tm + plan2.from_dict + plan2.kept_names == len(plan2.items)
 
 
 def test_budget_stop(tmp_path):

@@ -471,11 +471,8 @@ class FontPicker(QWidget):
         else:
             data, label, miss = None, "", None
         self.preview.set_font(data, label, miss, self.original)
-        if kind == "none":
-            self._say(theme.MUTED, "Không đọc được font của game (font nằm trong gói dữ liệu) nên bản xem trước dùng "
-                                   "font mặc định. Nếu vào game thấy chữ có dấu bị lỗi, hãy bật \"Bỏ dấu\".")
-        elif miss is None:
-            self._say(theme.MUTED, f"{label}: không kiểm tra được bảng ký tự của font.")
+        if kind == "none" or miss is None:          # không có gì đáng báo: không ghi chú
+            self._say(theme.MUTED, "")
         elif miss:
             self._say(theme.RED, f"⚠ {label} thiếu {len(miss)} ký tự tiếng Việt (vd. {''.join(miss[:10])}): "
                                     "chữ có dấu sẽ bị lỗi như ô xem trước bên dưới. Hãy đổi font hoặc bật \"Bỏ dấu\".")
@@ -485,6 +482,7 @@ class FontPicker(QWidget):
 
     def _say(self, color: str, text: str):
         self.status.setText(text)
+        self.status.setVisible(bool(text))
         self.status.setStyleSheet(f"color: {color};")
 
 

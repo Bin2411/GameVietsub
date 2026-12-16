@@ -1,4 +1,5 @@
-"""Cửa sổ trợ lý nổi trên game: bấm Ctrl+Shift+G khi đang chơi để hỏi, kèm ảnh chụp màn hình game.
+"""Cửa sổ trợ lý nổi trên game: bấm Ctrl+Shift+G khi đang chơi để hỏi, kèm ảnh chụp màn hình game;
+Ctrl+Shift+T để dịch ngay chữ đang hiện trên màn hình game sang tiếng Việt.
 
 Hoạt động với game chạy ở chế độ cửa sổ hoặc "toàn màn hình không viền" (Borderless / Windowed Fullscreen).
 Game chạy "toàn màn hình độc quyền" (Exclusive Fullscreen) sẽ che mất mọi cửa sổ khác: đổi sang Borderless.
@@ -17,6 +18,7 @@ from . import theme, winapi
 MAX_SIDE = 1568            # cạnh dài tối đa của ảnh gửi cho AI (lớn hơn cũng bị thu nhỏ, chỉ tốn thêm tiền)
 MAX_IMAGES = 4
 HOTKEY_TEXT = "Ctrl+Shift+G"
+TRANSLATE_HOTKEY_TEXT = "Ctrl+Shift+T"
 
 
 # ---------------------------------------------------------------- chụp màn hình
@@ -61,10 +63,10 @@ class GlobalHotkey(QWidget):
     """Đăng ký một phím tắt dùng được cả khi đang ở trong game (Windows)."""
     activated = Signal()
 
-    def __init__(self, mods: int = winapi.MOD_CONTROL | winapi.MOD_SHIFT, vk: int = ord("G")):
+    def __init__(self, mods: int = winapi.MOD_CONTROL | winapi.MOD_SHIFT, vk: int = ord("G"), hid: int = 0xB17):
         super().__init__(None, Qt.Tool)
         self.setAttribute(Qt.WA_DontShowOnScreen, True)
-        self.hid, self.mods, self.vk = 0xB17, mods, vk
+        self.hid, self.mods, self.vk = hid, mods, vk
         self.ok = False
 
     def register(self) -> bool:
@@ -187,12 +189,18 @@ class HelperOverlay(QWidget):
         self.btn_shot = QPushButton("📷  Chụp màn hình"); self.btn_shot.setToolTip("Chụp màn hình game kèm câu hỏi")
         self.btn_img = QPushButton("🖼"); self.btn_img.setToolTip("Gửi ảnh có sẵn trên máy (hoặc Ctrl+V để dán ảnh)")
         self.btn_send = QPushButton("Gửi  ➤"); self.btn_send.setObjectName("primary")
-        for b in (self.btn_shot, self.btn_img, self.btn_send):
+        self.btn_tr = QPushButton("🌐  Dịch màn hình")
+        self.btn_tr.setToolTip(f"Chụp màn hình game và dịch toàn bộ chữ đang hiện sang tiếng Việt "
+                               f"({TRANSLATE_HOTKEY_TEXT} khi đang chơi)")
+        for b in (self.btn_shot, self.btn_img, self.btn_send, self.btn_tr):
             b.setCursor(Qt.PointingHandCursor)
+        self.btn_tr.clicked.connect(self.translate_screen)
         self.btn_shot.clicked.connect(self.capture_now)
         self.btn_img.clicked.connect(self.attach_file)
         self.btn_send.clicked.connect(self.send)
-        brow.addWidget(self.btn_shot); brow.addWidget(self.btn_img); brow.addStretch(1); brow.addWidget(self.btn_send)
+        self.btn_shot.setText("📷  Chụp")
+        brow.addWidget(self.btn_tr); brow.addWidget(self.btn_shot); brow.addWidget(self.btn_img); brow.addStretch(1)
+        brow.addWidget(self.btn_send)
         grip = QSizeGrip(self); grip.setFixedSize(14, 14)
         brow.addWidget(grip, 0, Qt.AlignBottom | Qt.AlignRight)
         lay.addLayout(brow)
@@ -215,7 +223,9 @@ class HelperOverlay(QWidget):
         self._add(Bubble("assistant", f"Chào bạn! Bị kẹt ở đâu cứ hỏi mình nhé. Khi đang chơi, bấm **{HOTKEY_TEXT}** "
                                       "để mở/ẩn cửa sổ này"
                                       + (" (mình sẽ tự chụp màn hình game để xem bạn đang ở đâu)."
-                                         if self.s.helper_auto_screenshot else ".")))
+                                         if self.s.helper_auto_screenshot else ".")
+                                      + f"\n\nGame chưa có tiếng Việt? Bấm **{TRANSLATE_HOTKEY_TEXT}** hoặc nút "
+                                        "**🌐 Dịch màn hình** để dịch ngay chữ đang hiện trong game."))
 
     # ---------------------------------------------------------------- hiện / ẩn
     def toggle(self):
@@ -276,6 +286,41 @@ class HelperOverlay(QWidget):
 
     def _attach_capture(self):
         self._attach(grab_window(self.prev_hwnd))
+
+    def _capture_then(self, fn):
+        """Chụp màn hình game rồi gọi fn(). Cửa sổ trợ lý không lọt vào ảnh; máy cũ thì tạm ẩn rồi chụp."""
+        if winapi.exclude_from_capture(int(self.winId())) or not self.isVisible():
+            self._attach_capture()
+            fn()
+            return
+        self.hide()
+        QTimer.singleShot(220, lambda: (self._attach_capture(), self.show(), self.activateWindow(), fn()))
+
+    def translate_screen(self):
+        """Dịch toàn bộ chữ đang hiện trên màn hình game (cho game chưa có bản Việt hóa)."""
+        if self._busy:
+            return
+        if not self.prev_hwnd:
+            self._add(Bubble("assistant", "Mở game lên rồi bấm **" + TRANSLATE_HOTKEY_TEXT + "** khi đang chơi để "
+                                          "mình chụp và dịch chữ trên màn hình game nhé."))
+            return
+        self.pending = []
+        self._render_pending()
+
+        def go():
+            if not self.pending:
+                self._add(Bubble("assistant", "⚠ Không chụp được màn hình game. Thử chuyển game sang chế độ "
+                                              "cửa sổ hoặc Borderless rồi bấm lại."))
+                return
+            from vietsub.helper import SCREEN_TRANSLATE
+            self.send(SCREEN_TRANSLATE, shown="🌐 Dịch chữ trên màn hình")
+
+        self._capture_then(go)
+
+    def summon_translate(self):
+        """Phím tắt dịch màn hình: hiện trợ lý (không tự chụp thêm) rồi dịch ngay."""
+        self.summon(from_hotkey=False)
+        self.translate_screen()
 
     def capture_now(self):
         """Nút "Chụp màn hình": cửa sổ trợ lý đã được loại khỏi ảnh chụp; máy cũ thì tạm ẩn rồi chụp."""
@@ -362,21 +407,25 @@ class HelperOverlay(QWidget):
             self._add(Bubble("assistant", f"⚠ Chưa kết nối được AI: {e}\n\nVào **Cài đặt** để nhập API key của Claude."))
             return False
 
-    def send(self):
-        text = self.input.toPlainText().strip()
+    def send(self, text: str | None = None, shown: str | None = None):
+        """Gửi câu hỏi trong ô nhập (hoặc text cho sẵn, vd. yêu cầu dịch màn hình; shown: chữ hiện trong khung chat)."""
+        typed = text is None or isinstance(text, bool)          # bấm nút "Gửi" (clicked truyền vào bool)
+        text = self.input.toPlainText().strip() if typed else text
         if self._busy or (not text and not self.pending):
             return
         if not self._ensure_helper():
             return
         images = [b for b, _ in self.pending]
-        self._add(Bubble("user", text, [pm for _, pm in self.pending]))
-        self.input.clear(); self.pending = []; self._render_pending()
+        self._add(Bubble("user", text if typed or shown is None else shown, [pm for _, pm in self.pending]))
+        if typed:
+            self.input.clear()
+        self.pending = []; self._render_pending()
         self._bubble = Bubble("assistant", "")
         self._bubble.set_meta("Đang suy nghĩ…")
         self._add(self._bubble)
         self._answer = ""
         self._busy = True; self._cancel = False
-        self.btn_send.setEnabled(False)
+        self.btn_send.setEnabled(False); self.btn_tr.setEnabled(False)
         self._flush.start()
         helper, game = self.helper, self.game_name
 
@@ -412,7 +461,7 @@ class HelperOverlay(QWidget):
     def _on_finished(self, rep, error: str):
         self._flush.stop()
         self._busy = False
-        self.btn_send.setEnabled(True)
+        self.btn_send.setEnabled(True); self.btn_tr.setEnabled(True)
         b = self._bubble
         if b is None:
             return

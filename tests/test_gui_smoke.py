@@ -55,7 +55,7 @@ def test_filter_and_sort(tmp_path):
     acts = {a.text().split("   ")[0]: a for a in w.filter_menu.actions() if a.text()}
     assert acts["TIẾNG VIỆT"].isEnabled() is False
     acts["Chưa có Việt hóa"].trigger()
-    assert w.f_vn.currentIndex() == 5 and "Lọc  ·  2" in w.btn_filter.text()
+    assert w.f_vn.currentIndex() == 6 and "Lọc  ·  2" in w.btn_filter.text()
     assert not w.list.verticalHeader().isHidden()                    # có số thứ tự
     w._reset_filters()
     assert w.list.rowCount() == 3

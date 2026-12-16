@@ -8,7 +8,7 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import optimize, placeholders
+from . import common_phrases, optimize, placeholders
 from .backup import BackupManager
 from .config import Settings
 from .cost import THINKING_OVERHEAD, Budget, Estimate, cost_usd, est_output_tokens, est_tokens
@@ -43,6 +43,8 @@ class Plan:
     batches: list[tuple[str, list[Item]]]
     estimate: Estimate
     system_prompt: str
+    from_dict: int = 0          # câu phổ biến (menu, nút, câu thoại ngắn) dịch bằng từ điển có sẵn, miễn phí
+    kept_names: int = 0         # chuỗi chỉ là tên riêng: giữ nguyên tiếng Anh, không gửi AI
 
 
 @dataclass
@@ -164,6 +166,22 @@ class Pipeline:
             if t is not None:
                 it.translation = t
                 from_tm += 1
+        from_dict = 0
+        for it in items.values():
+            if it.translation is None:
+                t = common_phrases.lookup(it.core)
+                if t is not None:
+                    it.translation = t
+                    from_dict += 1
+        names = optimize.find_proper_names([it.core for it in items.values()])
+        kept = 0
+        if self.s.keep_names:                      # tên riêng (quái, nhân vật, địa danh, credits): giữ nguyên
+            vocab = optimize.corpus_vocab(it.core for it in items.values())
+            nameset = set(names)
+            for it in items.values():
+                if it.translation is None and optimize.is_proper_name(it.core, nameset, vocab):
+                    it.translation = it.core
+                    kept += 1
         todo = self._group_numbers([it for it in items.values() if it.translation is None])
         merged = sum(len(it.group) for it in todo)
         batches: list[tuple[str, list[Item]]] = []
@@ -178,15 +196,15 @@ class Pipeline:
                 chars += len(it.protected)
             if cur:
                 batches.append((model, cur))
-        names = optimize.find_proper_names([it.core for it in items.values()])
         ctx = GameContext(self.name, info.engine, self.genres, self.description, self.glossary(), names)
         system = build_system_prompt(ctx)
         est = self._estimate(batches, system)
-        self.log(f"{len(items)} chuỗi khác nhau; {from_tm} chuỗi đã có trong bộ nhớ dịch (miễn phí); "
+        self.log(f"{len(items)} chuỗi khác nhau; {from_tm} chuỗi đã có trong bộ nhớ dịch, {from_dict} câu phổ "
+                 f"biến dịch bằng từ điển, {kept} tên riêng giữ nguyên (miễn phí); "
                  f"còn {len(todo) + merged} chuỗi cần dịch trong {len(batches)} lô"
                  + (f" ({merged} chuỗi chỉ khác con số dùng chung bản dịch)" if merged else "")
                  + (f"; {len(names)} tên riêng được giữ nguyên" if names else "") + ".")
-        return Plan(info, units, items, from_tm, batches, est, system)
+        return Plan(info, units, items, from_tm, batches, est, system, from_dict, kept)
 
     @staticmethod
     def _group_numbers(todo: list[Item]) -> list[Item]:

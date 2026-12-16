@@ -25,7 +25,7 @@ ORANGE = "#f0883e"
 GRAY = "#939cb0"
 
 # Màu theo tình trạng tiếng Việt (dùng cho huy hiệu trong bảng và ô lọc)
-VN_COLORS = {"steam": GREEN, "free": BLUE, "paid": ORANGE, "none": GRAY, "unknown": GRAY, "pending": MUTED}
+VN_COLORS = {"steam": GREEN, "free": BLUE, "mod": ACCENT_2, "paid": ORANGE, "none": GRAY, "unknown": GRAY, "pending": MUTED}
 
 QSS = f"""
 * {{ font-family: "Segoe UI", "Segoe UI Variable", sans-serif; font-size: 10pt; color: {TEXT}; }}

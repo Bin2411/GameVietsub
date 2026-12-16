@@ -56,6 +56,7 @@ class Translation:
     appid: str = ""            # mã game Steam nếu nhóm ghi rõ
     free: bool | None = None   # None: không rõ
     note: str = ""
+    updated: float = 0.0       # lần cuối nhóm sửa bài / bản dịch (unix), nếu danh sách có ghi
 
     @property
     def group_name(self) -> str:
@@ -139,6 +140,13 @@ def _get_json(url: str, timeout: float = 20):
 
 # ---------------------------------------------------------------- đọc danh sách từng nhóm
 
+def _wp_time(s: str) -> float:
+    try:
+        return time.mktime(time.strptime(s[:19], "%Y-%m-%dT%H:%M:%S"))
+    except (ValueError, TypeError):
+        return 0.0
+
+
 def fetch_mvh(get_json=_get_json) -> list[Translation]:
     """Mê Việt Hóa: WordPress REST API công khai, mỗi bài có mã game Steam (_mvh_steam_appid)."""
     free_ids = {c["id"] for c in get_json("https://meviethoa.com/wp-json/wp/v2/categories?per_page=100"
@@ -147,7 +155,7 @@ def fetch_mvh(get_json=_get_json) -> list[Translation]:
     for page in range(1, 40):
         try:
             posts = get_json("https://meviethoa.com/wp-json/wp/v2/posts?per_page=100&page=%d"
-                             "&_fields=id,link,title,categories,meta" % page)
+                             "&_fields=id,link,title,categories,meta,modified" % page)
         except Exception:
             break  # hết trang: WordPress trả lỗi 400
         if not posts:
@@ -160,7 +168,8 @@ def fetch_mvh(get_json=_get_json) -> list[Translation]:
             cats = set(p.get("categories") or [])
             out.append(Translation("mvh", title, p.get("link", ""), str(meta.get("_mvh_steam_appid") or ""),
                                    free=bool(cats & free_ids) if free_ids else None,
-                                   note="" if cats & free_ids else "Bản VIP"))
+                                   note="" if cats & free_ids else "Bản VIP",
+                                   updated=_wp_time(p.get("modified", ""))))
         if len(posts) < 100:
             break
     return out

@@ -156,3 +156,29 @@ def test_global_hotkey_message():
     while not hits and time.time() - t0 < 3:
         app.processEvents()
     assert hits == [1]
+
+
+def test_overlay_translate_screen(monkeypatch):
+    from PySide6.QtGui import QColor, QImage
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    import gui.overlay as O
+    from vietsub.helper import SCREEN_TRANSLATE, SYSTEM_PROMPT
+    shot = QImage(1280, 720, QImage.Format_RGB32); shot.fill(QColor("#335577"))
+    monkeypatch.setattr(O, "grab_window", lambda hwnd: shot)          # không chụp màn hình thật
+    monkeypatch.setattr(O.winapi, "exclude_from_capture", lambda hwnd: True)
+    fc = FakeClient([msg("**Hội thoại** — Lão thợ rèn: Mang quặng tới đây.")])
+    ov = O.HelperOverlay(Settings(), helper_factory=lambda: GameHelper(Settings(), client=fc))
+    ov.translate_screen()                                     # chưa biết game nào: chỉ nhắc, không gọi AI
+    assert fc.calls == [] and "Ctrl+Shift+T" in ov.msgs.itemAt(ov.msgs.count() - 2).widget().label.text()
+    ov.prev_hwnd, ov.game_name = 1234, "Hollow Knight"
+    ov.input.setPlainText("câu đang gõ dở")
+    ov.translate_screen()
+    t0 = time.time()
+    while ov._busy and time.time() - t0 < 5:
+        app.processEvents()
+    sent = fc.calls[0]["messages"][0]["content"]
+    assert sent[0]["type"] == "image" and SCREEN_TRANSLATE in sent[-1]["text"]
+    assert "[Dịch màn hình]" in SYSTEM_PROMPT and "Lão thợ rèn" in ov._bubble.label.text()
+    assert ov.input.toPlainText() == "câu đang gõ dở"           # không xóa chữ người chơi đang gõ
+    ov.close()

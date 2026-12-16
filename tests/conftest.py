@@ -13,6 +13,15 @@ sys.path.insert(0, str(ROOT / "tests"))
 def app_home(tmp_path, monkeypatch):
     home = tmp_path / "apphome"
     monkeypatch.setenv("GAMEVIETSUB_HOME", str(home))
+    from vietsub import sources                       # test không gọi Nexus / Steam Community thật
+
+    def offline(*_a, **_k):
+        raise OSError("mạng bị tắt trong test")
+    monkeypatch.setattr(sources, "_get", offline)
+    monkeypatch.setattr(sources, "_post_json", offline)
+    from vietsub import freshness, news
+    monkeypatch.setattr(freshness, "_get", offline)
+    monkeypatch.setattr(news, "_fetch", offline)
     return home
 
 

@@ -86,3 +86,96 @@ def is_name_only(core: str, names: set[str]) -> bool:
         return False
     return all(re.sub(r"['’]s$", "", w) in names or w in ("of", "the", "de", "von", "van") and len(words) > 1
                for w in words) and any(re.sub(r"['’]s$", "", w) in names for w in words)
+
+
+# Từ tiếng Anh thường gặp trong chữ giao diện của game: game ít lời thoại có thể không có dạng viết
+# thường của chúng, nên không được coi là "từ tự đặt" của game (tránh giữ nguyên nhầm chữ menu).
+_UI_WORDS = set("""
+new game start continue load save quit exit options settings menu main pause resume play back next cancel
+confirm apply yes no ok close select inventory map journal quest quests skills skill equipment items item
+shop buy sell sound music audio video graphics display controls control language volume master effects
+brightness quality resolution fullscreen windowed keyboard mouse controller gamepad subtitles difficulty
+easy normal hard achievements credits extras help tutorial level levels chapter stage world area zone
+health mana stamina gold coins coin money key keys door attack defense defence speed power damage armor
+armour weapon weapons shield sword bow magic spell spells potion potions upgrade upgrades unlock unlocked
+locked complete completed collected found lost total time score best high low medium ultra very on off
+enabled disabled default reset restore delete empty slot slots auto profile player players character
+characters stats status info information tips hint hints objective objectives mission missions task tasks
+reward rewards bonus life lives retry restart victory defeat game over the of and a an to in for with by
+from at your my our their his her its this that all any none more less up down left right top bottom
+walkthrough playthrough gameplay screenshot screenshots trophies leaderboard leaderboards multiplayer
+singleplayer checkpoint savegame hotkey hotkeys keybind keybinds fps vsync hud minimap
+""".split())
+
+_EN: set[str] | None = None
+
+
+def english_words() -> set[str]:
+    """Danh sách từ tiếng Anh (SCOWL qua LibreOffice, xem data/en_words_LICENSE.txt)."""
+    global _EN
+    if _EN is None:
+        from pathlib import Path
+        try:
+            _EN = set((Path(__file__).parent / "data" / "en_words.txt").read_text(encoding="utf-8").split())
+        except OSError:
+            _EN = set()
+    return _EN
+
+
+def is_english_word(w: str) -> bool:
+    """Từ tiếng Anh bình thường, kể cả dạng số nhiều / -ed / -ing / -er / -ly."""
+    en = english_words()
+    w = w.lower().replace("’", "'")
+    w = re.sub(r"'s$", "", w)
+    if w in en or w in _UI_WORDS:
+        return True
+    for suf, add in (("ies", "y"), ("es", ""), ("s", ""), ("ied", "y"), ("ed", ""), ("ed", "e"), ("ing", ""),
+                     ("ing", "e"), ("ers", ""), ("er", ""), ("er", "e"), ("est", ""), ("ly", ""), ("ness", ""),
+                     ("ment", ""), ("ments", ""), ("ions", "ion")):
+        if w.endswith(suf) and len(w) - len(suf) >= 3 and (w[:-len(suf)] + add) in en:
+            return True
+    if "-" in w:
+        return all(is_english_word(x) for x in w.split("-") if x)
+    # cách viết Anh-Anh: localisation, colour, centre, traveller
+    for a, b in (("is", "iz"), ("our", "or"), ("tre", "ter"), ("ll", "l"), ("ys", "yz")):
+        if a in w:
+            v = w.replace(a, b)
+            if v != w and is_english_word(v):
+                return True
+    return False
+_CONNECT = {"of", "the", "and", "&", "de", "von", "van", "du", "la", "le"}
+
+
+def corpus_vocab(texts) -> set[str]:
+    """Mọi từ xuất hiện ở dạng viết thường trong chữ của game: đó là từ tiếng Anh bình thường."""
+    vocab: set[str] = set()
+    for t in texts:
+        for w in _WORD.findall(t):
+            if w.islower():
+                vocab.add(re.sub(r"['’]s$", "", w))
+    return vocab
+
+
+def is_proper_name(core: str, names: set[str], vocab: set[str]) -> bool:
+    """Chuỗi chỉ là tên riêng (nhân vật, quái, địa danh, người làm game): giữ nguyên, khỏi dịch.
+    Điều kiện: ngắn (<= 4 từ), mọi từ viết hoa chữ đầu, không có dấu câu của câu nói, và mọi từ là tên
+    đã nhận ra trong câu thoại của game, hoặc là từ tự đặt (không có trong từ điển tiếng Anh, không bao giờ
+    xuất hiện viết thường trong game). "Brushflit", "Tipp of Bellhart" -> giữ; "Winter", "Huge Flea" -> dịch."""
+    if not core or len(core) > 40 or re.search(r"[.!?…:;,\"()\[\]{}<>/\\|=+*#%\d]", core):
+        return False
+    words = core.split()
+    if len(words) > 4:
+        return False
+    real = [w for w in words if w.lower() not in _CONNECT]
+    if not real or len(real) < len(words) - 1:
+        return False
+    for w in real:
+        if not _CAP.match(w):               # phải dạng "Hornet", không phải "TRADE" hay "iPhone"
+            return False
+        base = re.sub(r"['’]s$", "", w)
+        if base in names:
+            continue
+        low = base.lower()
+        if low in vocab or base in _STOP or is_english_word(base):
+            return False
+    return True

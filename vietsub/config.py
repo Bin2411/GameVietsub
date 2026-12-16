@@ -29,6 +29,7 @@ class Settings:
     budget_usd: float = 2.0           # trần chi phí cho MỘT lần chạy
     batch_api: bool = False           # dùng Message Batches (rẻ 50%, chờ tới 24h)
     use_fallbacks: bool = True        # tự chuyển model khi model chính từ chối
+    keep_names: bool = True           # tên riêng (nhân vật, quái, địa danh) giữ nguyên, không dịch
     short_max_chars: int = 40         # chuỗi <= số ký tự này coi là "chuỗi ngắn"
     batch_max_items: int = 60
     batch_max_chars: int = 6000
