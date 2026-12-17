@@ -7,7 +7,8 @@ from pathlib import Path
 
 from collections import Counter
 
-from .formats import addressables, dotnet_res, fromsoft, godot, klei, larian, sms_wad, ue_iostore, ue_pak, w3strings, xnb
+from .formats import (addressables, dotnet_res, fromsoft, godot, klei, larian, sjson_text, sms_wad, ue_iostore,
+                      ue_pak, w3strings, xnb)
 from .formats import unity as unity_mod
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
@@ -281,6 +282,23 @@ def _detect(root: Path) -> EngineInfo:
                           "lưu, khôi phục được); trong game chọn ngôn ngữ English.")
         info.notes.append("Font tiếng Anh của game thiếu chữ có dấu: khi ghi, app tự ghép thêm chữ tiếng Việt vào các "
                           "font SMF trong cùng file (từ các dấu sẵn có của font).")
+        return info
+
+    # ---------------- Supergiant Games (Hades, Hades II, Pyre, Transistor): Content/Game/Text/en/*.en.sjson
+    sg_files = sjson_text.english_files(root)
+    if sg_files:
+        info = EngineInfo("Supergiant (SJSON)", root)
+        modded = sjson_text.has_vietnamese(sg_files)
+        handler = sjson_text.SjsonTextHandler(root, modded)
+        info.targets = [Target(p, handler) for p in sg_files]
+        info.notes.append("Chữ nằm trong Content/Game/Text/en/*.en.sjson (văn bản thường). App sửa các file tiếng Anh "
+                          "tại chỗ (có sao lưu, khôi phục được) và thêm chữ có dấu vào font tiếng Anh của game; "
+                          "trong game chọn ngôn ngữ English.")
+        if modded:
+            info.flags.add("vi")
+            info.notes.append("File tiếng Anh của game đã bị một bản Việt hóa khác sửa tại chỗ: app chỉ thấy các câu "
+                              "còn tiếng Anh. Muốn dịch lại từ đầu, kiểm tra tệp game trên Steam để lấy lại bản gốc.")
+        info.fonts = find_font_files(root)
         return info
 
     # ---------------- XNA / MonoGame / FNA: Content/**/*.xnb (mọi game), hồ sơ game chọn bộ ghi theo hệ mod

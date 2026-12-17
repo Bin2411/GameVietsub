@@ -93,3 +93,57 @@ def test_real_stardew_font():
     added, failed = add_vietnamese(font)
     assert added > 80 and not failed
     assert read_font(dump_font(font)).has("ữ")
+
+
+def _sgg_bytes(font: Font) -> bytes:
+    """Font kiểu Supergiant (Hades): không có danh sách reader, texture Alpha8, phiên bản 6."""
+    from vietsub.formats.spritefont import SURFACE_ALPHA8
+    pg = font.pages[0]
+    alpha = pg.texture.to_image().getchannel("A").tobytes()
+    pg.texture = Texture(pg.texture.width, pg.texture.height, alpha, SURFACE_ALPHA8)
+    sgg = Font("sgg", [], [pg], 14, -1.0, "*", 35, b"\x06\x00", True)
+    return dump_font(sgg)
+
+
+def test_supergiant_font_roundtrip_and_vietnamese():
+    data = _sgg_bytes(_font("aeiouydxHAEIOUYD.?'-"))
+    assert data[:6] == b"XNBw\x06\x00" and data[10:14] == b"\x0c\x00\x00\x00"    # thân mở đầu bằng texture
+    font = read_font(data)
+    assert font.kind == "sgg" and font.extra == 35 and font.spacing == -1.0 and font.alpha8
+    assert dump_font(font) == data                                                 # đọc/ghi trùng từng byte
+    added, failed = add_vietnamese(font)
+    assert added > 100 and failed == []
+    out = dump_font(font)
+    back = read_font(out)
+    assert out[4:6] == b"\x06\x00" and back.pages[0].texture.fmt == 12 and back.extra == 35
+    chars = back.pages[0].chars
+    assert chars == sorted(chars, key=ord) and "ự" in chars and "Ư" in chars
+
+
+def test_supergiant_game_fonts_patched_from_fonts_sjson(tmp_path):
+    from vietsub.formats import sjson_text as sj
+
+    class Backup:
+        def __init__(self):
+            self.saved, self.written = [], []
+
+        def backup(self, p):
+            self.saved.append(p.name)
+
+        def record_written(self, p):
+            self.written.append(p.name)
+
+    bins = tmp_path / "Content" / "Fonts" / "bin"
+    (bins / "en").mkdir(parents=True)
+    (bins / "ja").mkdir()
+    (bins / "en" / "Lato.xnb").write_bytes(_sgg_bytes(_font("aeiouydxHAEIOUYD.?'-")))
+    (bins / "ja" / "Toge.xnb").write_bytes(b"not touched")
+    (bins / "en" / "Unused.xnb").write_bytes(b"not touched")
+    (tmp_path / "Content" / "Game").mkdir()
+    (tmp_path / "Content" / "Game" / "Fonts.sjson").write_text(
+        '{ Default = { FontSize = 30 Font = { default = "en/Lato.xnb" ja = "ja/Toge.xnb" } } }', encoding="utf-8")
+    b = Backup()
+    assert sj.SjsonTextHandler(tmp_path).finalize(b) == 1
+    assert b.saved == b.written == ["Lato.xnb"]
+    assert "ệ" in read_font((bins / "en" / "Lato.xnb").read_bytes()).pages[0].chars
+    assert sj.SjsonTextHandler(tmp_path).finalize(Backup()) == 0                    # đã có đủ chữ: không ghi lại

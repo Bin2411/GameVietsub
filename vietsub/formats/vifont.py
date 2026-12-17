@@ -242,17 +242,19 @@ class Composer:
 
     def _horn(self, g: Glyph, upper: bool) -> Glyph | None:
         from PIL import Image
-        ap = self.get("'") or self.get("’")
-        if not ap or not ap.ink():
+        # dấu nháy cong ’ giống hình móc hơn nháy thẳng ' (font serif: một vạch dọc); móc nhô ra ngoài mép phải,
+        # chỉ chạm nét chữ ở chân móc (dán đè vào nét thì nhìn như chữ không dấu)
+        ap = next((a for a in (self.get("’"), self.get("'")) if a and a.ink()), None)
+        if not ap:
             return None
         ap = ap.crop_ink()
         ink = g.ink()
         top = self.cap_top() if upper else self.x_top()
         hh = max(2, round((self.baseline() - self.x_top()) * 0.45))
-        ww = max(1, round(ap.img.width * hh / max(1, ap.img.height)))
-        img = ap.img.resize((ww, hh), Image.NEAREST)
+        ww = max(2, round(ap.img.width * hh / max(1, ap.img.height)))
+        img = ap.img.resize((ww, hh), Image.LANCZOS if min(ww, hh) > 6 else Image.NEAREST)
         u = self.unit()
-        out = _paste(g, img, ink[2] - u, top - hh + 2 * u)
+        out = _paste(g, img, ink[2] - max(1, round(ww * 0.3)), top - hh + 2 * u)
         a, b, c = out.kern
         extra = max(0, (out.ink()[2]) - ink[2])
         out.kern = (a, b + extra, c)

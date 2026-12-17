@@ -235,6 +235,7 @@ classDiagram
 | | `vietsub/formats/generic.py` | JSON, CSV, PO, XML, INI... (file chữ rời) |
 | | `formats/renpy.py`, `rpgmaker.py` | Ren'Py, RPG Maker |
 | | `formats/unity.py`, `addressables.py` | Unity: TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables |
+| | `formats/sjson_text.py` | Supergiant (Hades, Hades II, Pyre, Transistor): `Content/Game/Text/en/*.en.sjson`, font theo `Fonts.sjson` |
 | | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py`, `ue_hash.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 (đọc + ghi container vá; CityHash64, BLAKE3) |
 | | `formats/larian.py` | Baldur's Gate 3 / DOS2 (LSPK) |
 | | `formats/fromsoft.py` | FromSoftware (chỉ khi đã có Mod Engine) |
@@ -522,6 +523,7 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **Ren'Py, RPG Maker MV/MZ, Larian, file chữ rời** | Chung | Script/JSON/gói | Sửa file (sao lưu) | Chưa ghi lại |
 | **FromSoftware** | Chung (khi có Mod Engine) | `.msgbnd` trong mods | Ghi vào thư mục mod | Sekiro |
 | **Santa Monica Studio** – `.wad` (`r_lang_<mã>.wad`, mục `MSGS_TXT`) | Chung cho họ (God of War 2018; Ragnarök cùng engine, chưa thử) | Văn bản `*mã*\nlời`; phụ đề có dòng `[[S:...]]` | Sửa `r_lang_en.wad` tại chỗ (sao lưu), dựng lại wad + autopad; thêm 116 chữ có dấu vào 3 font SMF3 (GodOfWar, Copperplate, Sony; bỏ font Icons), atlas 1024×512 → 1024×1024; 47 cặp mã thay thế để game tự viết hoa đúng. Font: đã thử trong game (mức 4) | God of War (3): 28.075 câu, 23.326 lấy lại từ bản Việt hóa có sẵn (khớp phụ đề theo file thoại) |
+| **Supergiant** – `.sjson` (`Content/Game/Text/<mã>/*.<mã>.sjson`) | Chung cho họ (Hades II; Hades, Pyre, Transistor cùng định dạng, chưa thử) | Mục `{ Id DisplayName Description }` trong mảng `Texts`; câu thoại có `Speaker` (dùng làm ngữ cảnh) | Sửa file `en` tại chỗ (sao lưu), chỉ thay phần chữ của chuỗi; thêm chữ có dấu vào các font `default` trong `Fonts.sjson` (SpriteFont kiểu Supergiant: không có type reader, texture Alpha8, thêm 1 số nguyên sau khoảng cách chữ) | Hades II (5): ghi thử "Việt …" ra chữ trong game (menu "Việt Thoát"); 39.604 trường (bản fr còn gốc), ghi lại 181 file khớp từng mã câu; 49 font đọc/ghi trùng từng byte. Máy thử đã có bản Việt hóa sửa thẳng file `en`: app chỉ dịch 5.519 câu còn tiếng Anh (khi file đã bị sửa, câu có dấu kiểu Latin-1 như "Thoát" cũng coi là tiếng Việt) |
 | RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
 
 IoStore (UE5): game nạp container `*_P` sau container gốc nên package cùng mã chunk trong gói vá được dùng thay. App
@@ -551,7 +553,9 @@ Hai bài học khi thử trong game (PUKEY, 12/2026):
 3. ~~Ghi gói IoStore UE5~~ (đã làm, ra chữ trong PUKEY). Còn: FText trong package IoStore vẫn ghi qua Game.locres;
    container nén (Oodle) không cần vì gói vá để không nén.
 4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
-5. Font: BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
+5. Font: móc ư/ơ (vifont `_horn`) dựng từ dấu nháy cong `’` trước, nhô ra ngoài mép phải chữ (dán đè vào nét thì
+   nhìn như chữ không dấu, thấy rõ ở font serif Cardo của Hades II). Font điểm ảnh rất nhỏ vẫn khó thấy móc.
+   BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
    Terraria hơi xa chữ.
 6. Phần dịch: chuỗi bị game ghép từ nhiều mảnh (ví dụ "Day 19 of Spring") cần dịch theo ngữ cảnh ghép.
 7. Nhóm 0 câu: Dark Souls Remastered (cần khóa giải mã), RE Engine, Isaac, sau đó các engine khó.

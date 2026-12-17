@@ -1,4 +1,6 @@
-"""Font ảnh trong file .xnb: SpriteFont của XNA/MonoGame (Stardew) và DynamicSpriteFont của ReLogic (Terraria).
+"""Font ảnh trong file .xnb: SpriteFont của XNA/MonoGame (Stardew), DynamicSpriteFont của ReLogic (Terraria) và
+SpriteFont kiểu Supergiant (Hades, Hades II: không có danh sách type reader; texture Alpha8; danh sách chỉ mở đầu
+bằng số lượng 7 bit; thêm một số nguyên sau khoảng cách chữ).
 
 Đọc/ghi cấu trúc font (texture + ô chữ + căn lề + bảng ký tự + kerning). Ghi ra .xnb không nén (cờ 0x01),
 giữ nguyên danh sách type reader của file gốc nên game đọc như file gốc. Texture: Color hoặc DXT1/3/5
@@ -12,6 +14,7 @@ from dataclasses import dataclass, field
 from .xnb import XnbError, _r7, _rstr, xnb_body
 
 SURFACE_COLOR = 0
+SURFACE_ALPHA8 = 12
 _BCN = {4: 1, 5: 2, 6: 3}             # Dxt1/Dxt3/Dxt5 -> BC1/BC2/BC3
 
 
@@ -44,6 +47,9 @@ class Texture:
             return Image.frombytes("RGBA", size, self.rgba)
         if self.fmt in _BCN:
             return Image.frombytes("RGBA", size, self.rgba, "bcn", _BCN[self.fmt])
+        if self.fmt == SURFACE_ALPHA8:                  # trắng đã nhân alpha, như Color
+            a = Image.frombytes("L", size, self.rgba)
+            return Image.merge("RGBA", (a, a, a, a))
         raise XnbError(f"texture định dạng {self.fmt} chưa hỗ trợ")
 
     @classmethod
@@ -65,12 +71,15 @@ class Page:
 
 @dataclass
 class Font:
-    kind: str                       # "spritefont" | "dynamic"
+    kind: str                       # "spritefont" | "dynamic" | "sgg" (Supergiant)
     readers: list                   # [(tên reader, version)] của file gốc
     pages: list
     line_spacing: int
     spacing: float
     default_char: str | None
+    extra: int = 0                  # sgg: số nguyên sau khoảng cách chữ
+    header: bytes = b"\x05\x01"     # sgg: phiên bản + cờ của file gốc
+    alpha8: bool = False            # sgg: texture gốc là Alpha8 (trang ghép lại được ghi về Alpha8)
 
     def glyph(self, ch: str):
         """(page, index) của ký tự, hoặc None."""
@@ -148,8 +157,60 @@ class _R:
         return out
 
 
+def _is_sgg(b: bytes) -> bool:
+    """Thân XNB mở đầu ngay bằng texture (định dạng, rộng, cao, số mip, cỡ dữ liệu) thay vì danh sách reader."""
+    if len(b) < 20:
+        return False
+    fmt, w, h, mips, size = struct.unpack_from("<5i", b, 0)
+    return (fmt in (SURFACE_COLOR, SURFACE_ALPHA8) or fmt in _BCN) and 0 < w <= 16384 and 0 < h <= 16384 \
+        and mips >= 1 and 0 < size <= len(b) - 20
+
+
+def _read_sgg(data: bytes, b: bytes) -> Font:
+    r = _R(b, 0)
+    fmt, w, h, mips, size = (r.i32() for _ in range(5))
+    tex = Texture(w, h, bytes(b[20:20 + size]), fmt)
+    r.p = 20 + size
+    for _ in range(mips - 1):
+        r.p += r.i32()
+
+    def rects():
+        n = r.r7()
+        out = [struct.unpack_from("<4i", b, r.p + 16 * i) for i in range(n)]
+        r.p += 16 * n
+        return out
+    glyphs, crop = rects(), rects()
+    chars = [r.char() for _ in range(r.r7())]
+    line, spacing, extra = r.i32(), r.f32(), r.i32()
+    n = r.r7()
+    kern = [struct.unpack_from("<3f", b, r.p + 12 * i) for i in range(n)]
+    r.p += 12 * n
+    default = r.char() if r.u8() else None
+    if r.p != len(b):
+        raise XnbError("font Supergiant: thừa dữ liệu cuối file")
+    return Font("sgg", [], [Page(tex, glyphs, crop, chars, kern)], line, spacing, default, extra, bytes(data[4:6]),
+                fmt == SURFACE_ALPHA8)
+
+
+def _dump_sgg(font: Font, platform: bytes) -> bytes:
+    pg = font.pages[0]
+    t = pg.texture
+    if t.fmt == SURFACE_COLOR and font.alpha8:
+        t = Texture(t.width, t.height, t.to_image().getchannel("A").tobytes(), SURFACE_ALPHA8)
+    body = struct.pack("<5i", t.fmt, t.width, t.height, 1, len(t.rgba)) + t.rgba
+    for lst in (pg.glyphs, pg.cropping):
+        body += _w7(len(lst)) + b"".join(struct.pack("<4i", *x) for x in lst)
+    body += _w7(len(pg.chars)) + "".join(pg.chars).encode("utf-8")
+    body += struct.pack("<ifi", font.line_spacing, font.spacing, font.extra)
+    body += _w7(len(pg.kerning)) + b"".join(struct.pack("<3f", *x) for x in pg.kerning)
+    body += (b"\x01" + font.default_char.encode("utf-8")) if font.default_char else b"\x00"
+    return b"XNB" + platform + font.header + struct.pack("<I", 10 + len(body)) + body
+
+
 def read_font(data: bytes) -> Font:
     b = xnb_body(data)
+    if _is_sgg(b):
+        return _read_sgg(data, b)
     r = _R(b, 0)
     readers = []
     for _ in range(r.r7()):
@@ -203,6 +264,8 @@ def _page_lists(font: Font, pg: Page) -> bytes:
 
 
 def dump_font(font: Font, platform: bytes = b"w") -> bytes:
+    if font.kind == "sgg":
+        return _dump_sgg(font, platform)
     body = _w7(len(font.readers)) + b"".join(_wstr(n) + struct.pack("<i", v) for n, v in font.readers)
     body += _w7(0) + _w7(1)
     if font.kind == "dynamic":
