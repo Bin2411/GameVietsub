@@ -100,6 +100,7 @@ _ASCIIISH = re.compile(r"^[\x20-\x7e\n\r\t\u2018\u2019\u201c\u201d\u2026\u2013\u
 _IDENT = re.compile(r"^[A-Za-z0-9_.\-]+$")
 _KEYLIKE = re.compile(r"^(?=.*[_\d])[A-Za-z0-9_.\-]+$")
 _NEG = re.compile(rb"[\x80-\xff]\xff\xff\xff")
+_LANG = re.compile(r"^[a-z]{2,3}(?:[-_][A-Za-z0-9]{2,4})?$")
 
 
 def _all_fstrings(data: bytes, max_len: int = 4096) -> dict[int, tuple[str, int]]:
@@ -125,6 +126,7 @@ def scan_lang_rows(data: bytes) -> list[tuple[int, str, str]]:
     fs = _all_fstrings(data)
     ends = {r[1] for r in fs.values()}
     rows = []
+    lang_col = None
     for start in sorted(fs):
         if start in ends:
             continue                                   # không phải đầu dãy
@@ -132,6 +134,14 @@ def scan_lang_rows(data: bytes) -> list[tuple[int, str, str]]:
         while p in fs:
             run.append((p, fs[p][0]))
             p = fs[p][1]
+        codes = [t for _, t in run]
+        if lang_col is None and len(codes) >= 3 and all(_LANG.match(t) for t in codes):
+            low = [c.lower().replace("_", "-") for c in codes]
+            for want in ("en", "en-us", "en-gb"):
+                if want in low:
+                    lang_col = low.index(want)         # bảng tự khai báo thứ tự ngôn ngữ: lấy đúng cột en
+                    break
+            continue
         key = ""
         while run and _KEYLIKE.match(run[0][1]):
             key = run.pop(0)[1]                        # khóa dính liền ngay trước dãy
@@ -145,16 +155,20 @@ def scan_lang_rows(data: bytes) -> list[tuple[int, str, str]]:
                     key = r[0]
                     break
         rows.append((key, run))
-    # cột tiếng Anh: vị trí hay gặp nhất của ô đầu tiên là câu Latin thật (không phải mã) trong dãy
+    # cột tiếng Anh: theo danh sách mã ngôn ngữ của bảng nếu có; không thì vị trí hay gặp nhất của ô đầu tiên là
+    # câu Latin thật (không phải mã) trong dãy – cách đoán này sai khi chữ tiếng Anh không có dấu cách (tên riêng)
     tally: dict[int, int] = {}
     for _, run in rows:
         for idx, (_, t) in enumerate(run):
             if _ASCIIISH.match(t) and " " in t.strip() and any(c.isalpha() for c in t):
                 tally[idx] = tally.get(idx, 0) + 1
                 break
-    if not tally:
+    if lang_col is not None:
+        col = lang_col
+    elif not tally:
         return []
-    col = max(tally, key=tally.get)
+    else:
+        col = max(tally, key=tally.get)
     out = []
     for key, run in rows:
         if col < len(run):

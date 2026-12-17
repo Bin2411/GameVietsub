@@ -325,6 +325,21 @@ def write_patch_pak(out: Path, files: dict[str, bytes], mount: str = "../../../"
     out.write_bytes(bytes(body + index + footer))
 
 
+def write_empty_pak(out: Path, mount: str = "../../../") -> None:
+    """Gói .pak v11 rỗng: chỉ để game gắn container IoStore cùng tên (.utoc/.ucas) đi kèm."""
+    base = _fstring_bytes(mount) + struct.pack("<iQ", 0, 0)
+    path_index, dir_index = b"\0" * 8, b"\0" * 4
+    size = len(base) + 4 + 16 + 20 + 4 + 16 + 20 + 4 + 4
+    index = base
+    index += struct.pack("<Iqq", 1, size, len(path_index)) + hashlib.sha1(path_index).digest()
+    index += struct.pack("<Iqq", 1, size + len(path_index), len(dir_index)) + hashlib.sha1(dir_index).digest()
+    index += struct.pack("<iI", 0, 0)
+    assert len(index) == size
+    footer = b"\0" * 17 + struct.pack("<IIqq", MAGIC, 11, 0, len(index)) + hashlib.sha1(index).digest()
+    footer += b"\0" * 160
+    out.write_bytes(index + path_index + dir_index + footer)
+
+
 def read_patch_pak(path: Path) -> dict[str, bytes]:
     info = read_index(path)
     return {e.path: read_file(info, e) for e in info.entries}
@@ -410,6 +425,7 @@ class UnrealPakHandler:
         self.game_root = game_root
         self.notes: list[str] = []
         self._scan = None
+        self._io_src: dict = {}                       # đường dẫn package IoStore -> IoAsset (để ghi bảng chữ)
 
     def _read_asset(self, src) -> bytes:
         if hasattr(src, "read"):                      # package trong IoStore (.ucas)
@@ -433,7 +449,10 @@ class UnrealPakHandler:
                 if is_english(text) and (not io or plausible_ftext(ns, key)) and not _placeholder(text):
                     ftexts[(ns, key)] = text
             if io:
-                rows += [(src.entry.path, off, key, text) for off, key, text in scan_lang_rows(data)]
+                found = scan_lang_rows(data)
+                if found:
+                    self._io_src[src.entry.path] = src
+                rows += [(src.entry.path, off, key, text) for off, key, text in found]
         self._scan = (ftexts, rows)
         return self._scan
 
@@ -473,8 +492,8 @@ class UnrealPakHandler:
                 units.append(TextUnit(file=path, key=f"row|{pkg}|{off}", source=text,
                                       context=key or pkg.rsplit("/", 1)[-1]))
         if rows:
-            self.notes.append(f"Đọc {len(rows):,} câu trong bảng chữ đa ngôn ngữ tự làm của game (IoStore). "
-                              "Bản này chưa ghi được loại này vào game; bản dịch được giữ trong bộ nhớ dịch.")
+            self.notes.append(f"Đọc {len(rows):,} câu trong bảng chữ đa ngôn ngữ tự làm của game (IoStore); "
+                              f"bản dịch thay ô tiếng Anh, ghi vào container vá {Path(PATCH_NAME).stem}.utoc/.ucas.")
         if oodle_source:
             self.notes.append(f"Giải nén Oodle bằng thư viện {oodle_source.name} có sẵn trong {oodle_source.parent.name}.")
         return units
@@ -493,11 +512,53 @@ class UnrealPakHandler:
                 files[vpath] = loc.dump()
         if self.assets:
             self._write_ftexts(files, translations)
-        if not files:
-            return False
+        packages, headers = self._write_rows(translations)
         mount = "../../../"
-        write_patch_pak(path, files, mount)
+        utoc = path.with_suffix(".utoc")
+        if packages:
+            from .ue_iostore import write_container
+            write_container(utoc, packages, headers, mount)
+        else:
+            for x in self.extra_outputs(path):         # container cũ của lần ghi trước: bỏ
+                x.unlink(missing_ok=True)
+        if not files and not packages:
+            return False
+        if files:
+            write_patch_pak(path, files, mount)
+        else:
+            write_empty_pak(path, mount)               # game gắn .utoc/.ucas cùng tên qua gói .pak này
         return True
+
+    def extra_outputs(self, path: Path) -> list[Path]:
+        return [path.with_suffix(".utoc"), path.with_suffix(".ucas")] if self.assets else []
+
+    def _write_rows(self, translations) -> tuple[list, list]:
+        """Bảng chữ đa ngôn ngữ trong package IoStore: thay ô tiếng Anh bằng bản dịch, giữ nguyên mã chunk."""
+        from .ue_iostore import container_header, patch_zen_strings, pick_filler, read_chunk
+        edits: dict[str, dict[int, str]] = {}
+        for pkg, off, _key, text in self._scan_assets()[1]:
+            t = translations.get(text)
+            if t and t != text:
+                edits.setdefault(pkg, {})[off] = t
+        packages, headers, seen = [], [], set()
+        for pkg, ed in edits.items():
+            src = self._io_src[pkg]
+            data = patch_zen_strings(src.read(self.game_root), ed)
+            packages.append((pkg, src.toc.ids[src.entry.index], data))
+            if id(src.toc) not in seen:
+                seen.add(id(src.toc))
+                hdr = container_header(src.toc, self.game_root)
+                if hdr is not None:
+                    headers.append(hdr)
+        if packages and not headers:
+            raise PakError("container gốc không có container header")
+        if packages:
+            src = self._io_src[packages[0][0]]
+            extra = pick_filler(src.toc, [p for p, _, _ in packages])
+            if extra is not None:                      # gói một thư mục bị game bỏ qua (xem pick_filler)
+                packages.append((extra.path, src.toc.ids[extra.index],
+                                 read_chunk(src.toc, extra.index, self.game_root)))
+        return packages, headers
 
     def _write_ftexts(self, files: dict[str, bytes], translations) -> None:
         """FText không sửa trong asset mà thêm vào Game.locres (văn hóa en): Unreal tra theo namespace + key

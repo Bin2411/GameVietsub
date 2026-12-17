@@ -235,7 +235,7 @@ classDiagram
 | | `vietsub/formats/generic.py` | JSON, CSV, PO, XML, INI... (file chữ rời) |
 | | `formats/renpy.py`, `rpgmaker.py` | Ren'Py, RPG Maker |
 | | `formats/unity.py`, `addressables.py` | Unity: TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables |
-| | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 |
+| | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py`, `ue_hash.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 (đọc + ghi container vá; CityHash64, BLAKE3) |
 | | `formats/larian.py` | Baldur's Gate 3 / DOS2 (LSPK) |
 | | `formats/fromsoft.py` | FromSoftware (chỉ khi đã có Mod Engine) |
 | | `formats/godot.py` | Godot `.pck` (`.translation`) |
@@ -517,12 +517,29 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **Klei** – `strings.pot` | Chung cho họ (mới có 1 game) | `.pot` trong `scripts.zip` | Mod ngôn ngữ `mods/` | DST (3) |
 | **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity | DAVE (3), Ori (3) |
 | **Unreal** – `.locres`, FText | Chung | `.locres` + FText trong asset | `Game.locres` trong `zz_GameVietsub_P.pak` | Palworld, Lies of P (3) |
-| **Unreal UE5 IoStore** | Chung (chỉ đọc) | Bảng chữ trong `.ucas` | **Chưa ghi được** | PUKEY (2) |
+| **Unreal UE5 IoStore** | Chung | Bảng chữ đa ngôn ngữ trong package `.ucas` | Container vá `zz_GameVietsub_P.utoc/.ucas` + `.pak` rỗng v11 (package đã sửa, đúng mã chunk của game) | PUKEY (5): 1.371 câu, ra chữ trong game; bộ ghi dựng lại gói Việt hóa cộng đồng trùng từng byte |
 | **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu) | Buckshot Roulette (1) |
 | **Ren'Py, RPG Maker MV/MZ, Larian, file chữ rời** | Chung | Script/JSON/gói | Sửa file (sao lưu) | Chưa ghi lại |
 | **FromSoftware** | Chung (khi có Mod Engine) | `.msgbnd` trong mods | Ghi vào thư mục mod | Sekiro |
 | **Santa Monica Studio** – `.wad` (`r_lang_<mã>.wad`, mục `MSGS_TXT`) | Chung cho họ (God of War 2018; Ragnarök cùng engine, chưa thử) | Văn bản `*mã*\nlời`; phụ đề có dòng `[[S:...]]` | Sửa `r_lang_en.wad` tại chỗ (sao lưu), dựng lại wad + autopad; thêm 116 chữ có dấu vào 3 font SMF3 (GodOfWar, Copperplate, Sony; bỏ font Icons), atlas 1024×512 → 1024×1024; 47 cặp mã thay thế để game tự viết hoa đúng. Font: đã thử trong game (mức 4) | God of War (3): 28.075 câu, 23.326 lấy lại từ bản Việt hóa có sẵn (khớp phụ đề theo file thoại) |
 | RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
+
+IoStore (UE5): game nạp container `*_P` sau container gốc nên package cùng mã chunk trong gói vá được dùng thay. App
+chép package gốc, thay FString ô tiếng Anh, sửa `CookedSerialSize`/`Offset` trong export map (thuộc tính
+unversioned không có trường kích thước; dữ liệu export kết thúc bằng PACKAGE_FILE_TAG 4 byte) rồi dựng container
+không nén: chunk "container header" (mã package tăng dần + mục lưu trữ chép từ container gốc + phần đuôi có độ dài),
+mã container = CityHash64(tên thường, UTF-16), mã băm chunk = BLAKE3 20 byte, cây thư mục nối cuối. Kiểm chứng:
+dựng lại gói Việt hóa cộng đồng của PUKEY từ chính package của nó cho ra `.utoc/.ucas/.pak` trùng từng byte.
+Nếu game đã có gói Việt hóa khác tên `zzz…_P`, gói đó có thể được ưu tiên hơn gói của app.
+
+Hai bài học khi thử trong game (PUKEY, 12/2026):
+- **Cột tiếng Anh lấy theo danh sách mã ngôn ngữ ở đầu bảng** (`ja, en, zh-hans…`), không đoán theo ô "giống câu
+  tiếng Anh": bảng toàn tên riêng một từ ("Hellmouth", "Change") từng bị chọn nhầm cột tiếng Ba Lan.
+- **Container chỉ có file của đúng một thư mục bị game bỏ qua hoàn toàn** (không lỗi, chỉ không dùng). Thêm bất kỳ
+  package nguyên bản nào ở thư mục khác là game nhận, nên `pick_filler` tự chép package nhỏ nhất ngoài thư mục đó
+  (PUKEY: `Engine/Content/EngineSounds/Master.uasset`, 301 byte). Phép thử phân định: bảng của bản cộng đồng đặt
+  tên gói của app → chạy; bảng đó trong gói một thư mục → không chạy; thêm một file ở thư mục khác → chạy.
+
 ---
 
 ## 12. Việc còn lại
@@ -531,7 +548,8 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
    tài nguyên nhúng của assembly .NET để mọi game XNA/FNA kiểu này dùng được.
 2. **Bộ chọn chữ chung cho mọi định dạng bảng** (Unity bảng dữ liệu, CSV, JSON): dùng lại quy tắc Mục 2.3 thay cho các
    bộ lọc riêng lẻ.
-3. **Ghi gói IoStore UE5** (`.utoc/.ucas` + `.pak` rỗng) để PUKEY và các game UE5 tương tự hiện được bản dịch.
+3. ~~Ghi gói IoStore UE5~~ (đã làm, ra chữ trong PUKEY). Còn: FText trong package IoStore vẫn ghi qua Game.locres;
+   container nén (Oodle) không cần vì gói vá để không nén.
 4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
 5. Font: BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
    Terraria hơi xa chữ.

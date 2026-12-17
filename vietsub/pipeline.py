@@ -522,13 +522,19 @@ class Pipeline:
                 continue
             handler = handlers[path]
             is_work = any(d in path.parents for d in in_pak)
+            # file đi kèm bộ ghi tạo thêm cạnh file đích (vd. .utoc/.ucas của gói vá UE5): sao lưu trước khi ghi
+            extras = handler.extra_outputs(path) if hasattr(handler, "extra_outputs") else []
             try:
                 if not is_work:
                     self.backup.backup(path)
+                    for x in extras:
+                        self.backup.backup(x)
                 if handler.write(path, units, mapping):
                     rep.files_written += 1
                     if not is_work:
                         self.backup.record_written(path)
+                        for x in extras:
+                            self.backup.record_written(x)
                     if isinstance(handler, RenpyHandler):
                         for extra in handler.files_to_delete_after_write(path):
                             self.backup.backup(extra)

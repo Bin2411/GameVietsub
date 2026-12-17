@@ -74,3 +74,17 @@ def test_iostore_read_and_lang_rows(tmp_path):
     rows = scan_lang_rows(pkg)
     assert [(k, t) for _, k, t in rows] == [("SYS_KEY_01", "Silver Key"), ("SYS_KEY_02", "Opens and closes Hell.")]
     assert [a.entry.path for a in io.find_io_text_assets(tmp_path)] == [e.path]
+
+
+def test_lang_rows_use_declared_language_order():
+    """Tên riêng tiếng Anh không có dấu cách ("Hellmouth"): phải lấy cột theo danh sách mã ngôn ngữ ở đầu bảng,
+    không đoán theo ô "giống câu tiếng Anh" (từng chọn nhầm cột tiếng Ba Lan khi ghi PUKEY)."""
+    codes = ["ja", "en", "zh-hans", "zh-hant", "ko", "fr", "de", "pl", "ru"]
+    head = b"\x01\x05" + struct.pack("<i", len(codes)) + b"".join(_fs(c) for c in codes)
+    names = [("SYS_02BOT_10_00", ["ヘルモット", "Hellmouth", "地狱味美思", "地獄香艾酒", "헬무트", "Enfermout",
+                                  "Hellmouth", "Piekielny Wermut", "Хеллмот"]),
+             ("SYS_02BOT_20_00", ["ヘルキーラ", "Hellquila", "地狱龙舌兰", "地獄龍舌蘭", "헬킬라", "Tequila infernale",
+                                  "Höllquila", "Piekielna tequila", "Хеллкила"])]
+    body = b"".join(b"\0\x05" + _fs(k) + struct.pack("<i", len(v)) + b"".join(_fs(t) for t in v) for k, v in names)
+    rows = scan_lang_rows(b"\0" * 20 + head + struct.pack("<i", len(names)) + body + b"\0" * 8)
+    assert [(k, t) for _, k, t in rows] == [("SYS_02BOT_10_00", "Hellmouth"), ("SYS_02BOT_20_00", "Hellquila")]
