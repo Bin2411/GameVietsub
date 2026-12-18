@@ -222,6 +222,9 @@ classDiagram
 | Điều phối | `vietsub/pipeline.py` | `extract_all`, `Pipeline.scan/plan/translate/apply/apply_runtime/restore` |
 | Nhận diện | `vietsub/detect.py` | `detect(root) -> EngineInfo` (chọn handler theo engine) |
 | Dịch | `vietsub/translator.py` | Prompt hệ thống (`build_system_prompt`), gọi Claude, Batch API |
+| | `vietsub/owned.py` | Game đã mua chưa cài: appid từ `appcache/packageinfo.vdf` (`steam.owned_appids`, bỏ gói 0), tên/loại tra qua `IStoreBrowseService/GetItems` rồi lưu `owned_apps.json`; app theo dõi packageinfo.vdf để tự hiện game vừa mua |
+| | `vietsub/gpu_guard.py` | Chế độ bảo vệ máy khi dịch bằng AI trên máy: nghỉ giữa lô, đọc nhiệt độ GPU bằng `nvidia-smi` (vượt ngưỡng thì chờ nguội), giới hạn phút mỗi buổi (dừng, lưu tiến độ, `RunReport.stopped_by_guard`) |
+| | `vietsub/local_llm.py` | Dịch bằng AI chạy trên máy qua Ollama (`Settings.engine = "ollama"`, model `ollama:<tên>`, giá 0): cùng giao diện `translate()` nên dùng chung bảo vệ thẻ, bộ nhớ dịch, dịch lại câu lỗi; lô nhỏ (`local_batch_items`), một lô một lúc, đầu ra ép JSON schema |
 | | `vietsub/placeholders.py` | Bảo vệ biến/thẻ thành `⟦n⟧`, khôi phục và kiểm tra |
 | | `vietsub/optimize.py` | Lọc tiếng Anh (`looks_english`), tên riêng, gộp chuỗi chỉ khác số |
 | | `vietsub/common_phrases.py` | Từ điển câu phổ biến (miễn phí) |
@@ -235,6 +238,9 @@ classDiagram
 | | `vietsub/formats/generic.py` | JSON, CSV, PO, XML, INI... (file chữ rời) |
 | | `formats/renpy.py`, `rpgmaker.py` | Ren'Py, RPG Maker |
 | | `formats/unity.py`, `addressables.py` | Unity: TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables |
+| | `vi_fonts.py`, `data/fonts/` | Font tiếng Việt dùng chung (Noto Sans / Noto Serif, SIL OFL 1.1, kèm `OFL.txt`): font dự phòng cho engine đọc TTF, hoặc vẽ chữ khi không ghép được dấu từ font của game |
+| | `formats/unity_tmp.py` | Unity TextMeshPro: thêm font động có chữ Việt làm dự phòng cho font TMP thiếu (chạy ở `finalize` của bộ ghi Unity) |
+| | `formats/fs_font.py` | Font FromSoftware (Dark Souls): CCM bản DS1 + TPF (DDS DXT5), thêm chữ có dấu |
 | | `formats/sjson_text.py` | Supergiant (Hades, Hades II, Pyre, Transistor): `Content/Game/Text/en/*.en.sjson`, font theo `Fonts.sjson` |
 | | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py`, `ue_hash.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 (đọc + ghi container vá; CityHash64, BLAKE3) |
 | | `formats/larian.py` | Baldur's Gate 3 / DOS2 (LSPK) |
@@ -516,15 +522,15 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **XNA/FNA – JSON nhúng trong exe .NET** | Một game | JSON ngôn ngữ trong tài nguyên .NET | ReLogic Resource Pack + font | Terraria (5). Cần: bộ ghi tài nguyên .NET chung |
 | **REDengine 3** – `.w3strings` | Chung cho họ (mới có 1 game) | `content/**/en.w3strings` | Mod trong `mods/` | Witcher 3 (3) |
 | **Klei** – `strings.pot` | Chung cho họ (mới có 1 game) | `.pot` trong `scripts.zip` | Mod ngôn ngữ `mods/` | DST (3) |
-| **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity | DAVE (3), Ori (3) |
+| **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity. Font TMP (`unity_tmp.py`): font nào cả chuỗi dự phòng thiếu chữ Việt thì thêm font động cùng file có nguồn đủ chữ Việt (Roboto, Noto...) vào cuối danh sách dự phòng | DAVE (4): ghi 28.751 câu, game tải được bundle đã sửa, chữ thân hiện "Việt"; font tiêu đề Snowstorm/Apotek hiện ô vuông → đã thêm dự phòng Roboto, chờ thử; Ori (3) |
 | **Unreal** – `.locres`, FText | Chung | `.locres` + FText trong asset | `Game.locres` trong `zz_GameVietsub_P.pak` | Palworld, Lies of P (3) |
 | **Unreal UE5 IoStore** | Chung | Bảng chữ đa ngôn ngữ trong package `.ucas` | Container vá `zz_GameVietsub_P.utoc/.ucas` + `.pak` rỗng v11 (package đã sửa, đúng mã chunk của game) | PUKEY (5): 1.371 câu, ra chữ trong game; bộ ghi dựng lại gói Việt hóa cộng đồng trùng từng byte |
-| **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu) | Buckshot Roulette (1) |
+| **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu). Font: Godot 4 tự mượn font hệ thống cho chữ thiếu (không cần sửa font) | Buckshot Roulette (5): 377 câu, menu "Việt START" hiện đủ dấu |
 | **Ren'Py, RPG Maker MV/MZ, Larian, file chữ rời** | Chung | Script/JSON/gói | Sửa file (sao lưu) | Chưa ghi lại |
-| **FromSoftware** | Chung (khi có Mod Engine) | `.msgbnd` trong mods | Ghi vào thư mục mod | Sekiro |
+| **FromSoftware** | Chung (khi có Mod Engine hoặc dữ liệu đã giải nén) | `.msgbnd.dcx` (DCX zlib > BND4/BND3 > FMG bản 2/1) trong `mods/msg/engus` hoặc `msg/ENGLISH` | Ghi vào thư mục mod / sửa gói chữ rời tại chỗ (sao lưu). Font `font/english/*.ccm.dcx` + `.tpf.dcx` (`fs_font.py`): thêm 102 chữ có dấu, đặt vào chỗ trống của trang ảnh (chỉ nén lại DXT5 dải có chữ mới), hết chỗ thì thêm trang ảnh mới; chữ hoa có dấu chồng được ép thấp phần trên cho vừa dòng (CCM không có độ dời dọc) | Sekiro; Dark Souls Remastered (3): BND3 + FMG bản 1 đọc/ghi trùng từng byte trên bản fr gốc; CCM/TPF gốc đọc/ghi trùng từng byte, font ghép kiểm tra bằng ảnh |
 | **Santa Monica Studio** – `.wad` (`r_lang_<mã>.wad`, mục `MSGS_TXT`) | Chung cho họ (God of War 2018; Ragnarök cùng engine, chưa thử) | Văn bản `*mã*\nlời`; phụ đề có dòng `[[S:...]]` | Sửa `r_lang_en.wad` tại chỗ (sao lưu), dựng lại wad + autopad; thêm 116 chữ có dấu vào 3 font SMF3 (GodOfWar, Copperplate, Sony; bỏ font Icons), atlas 1024×512 → 1024×1024; 47 cặp mã thay thế để game tự viết hoa đúng. Font: đã thử trong game (mức 4) | God of War (3): 28.075 câu, 23.326 lấy lại từ bản Việt hóa có sẵn (khớp phụ đề theo file thoại) |
 | **Supergiant** – `.sjson` (`Content/Game/Text/<mã>/*.<mã>.sjson`) | Chung cho họ (Hades II; Hades, Pyre, Transistor cùng định dạng, chưa thử) | Mục `{ Id DisplayName Description }` trong mảng `Texts`; câu thoại có `Speaker` (dùng làm ngữ cảnh) | Sửa file `en` tại chỗ (sao lưu), chỉ thay phần chữ của chuỗi; thêm chữ có dấu vào các font `default` trong `Fonts.sjson` (SpriteFont kiểu Supergiant: không có type reader, texture Alpha8, thêm 1 số nguyên sau khoảng cách chữ) | Hades II (5): ghi thử "Việt …" ra chữ trong game (menu "Việt Thoát"); 39.604 trường (bản fr còn gốc), ghi lại 181 file khớp từng mã câu; 49 font đọc/ghi trùng từng byte. Máy thử đã có bản Việt hóa sửa thẳng file `en`: app chỉ dịch 5.519 câu còn tiếng Anh (khi file đã bị sửa, câu có dấu kiểu Latin-1 như "Thoát" cũng coi là tiếng Việt) |
-| RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac, Dark Souls Remastered | — | Định dạng riêng / mã hóa | — | 0 câu |
+| RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac | — | Định dạng riêng / mã hóa | — | 0 câu |
 
 IoStore (UE5): game nạp container `*_P` sau container gốc nên package cùng mã chunk trong gói vá được dùng thay. App
 chép package gốc, thay FString ô tiếng Anh, sửa `CookedSerialSize`/`Offset` trong export map (thuộc tính
@@ -553,12 +559,20 @@ Hai bài học khi thử trong game (PUKEY, 12/2026):
 3. ~~Ghi gói IoStore UE5~~ (đã làm, ra chữ trong PUKEY). Còn: FText trong package IoStore vẫn ghi qua Game.locres;
    container nén (Oodle) không cần vì gói vá để không nén.
 4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
-5. Font: móc ư/ơ (vifont `_horn`) dựng từ dấu nháy cong `’` trước, nhô ra ngoài mép phải chữ (dán đè vào nét thì
+5. Font: độ dày nét (vifont `unit`) lấy nhỏ nhất giữa dấu chấm và bề ngang thân chữ l/I ở giữa thân (TalkFont của
+   Dark Souls có chấm tròn to gấp đôi nét, tính theo chấm thì dấu nặng, móc ư lệch xa). Móc ư/ơ dựng từ nháy cong `’` trước, nhô ra ngoài mép phải chữ (dán đè vào nét thì
    nhìn như chữ không dấu, thấy rõ ở font serif Cardo của Hades II). Font điểm ảnh rất nhỏ vẫn khó thấy móc.
    BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
    Terraria hơi xa chữ.
 6. Phần dịch: chuỗi bị game ghép từ nhiều mảnh (ví dụ "Day 19 of Spring") cần dịch theo ngữ cảnh ghép.
-7. Nhóm 0 câu: Dark Souls Remastered (cần khóa giải mã), RE Engine, Isaac, sau đó các engine khó.
+7. Nhóm 0 câu: RE Engine, sau đó các engine khó. Bỏ qua Isaac: nhà phát triển yêu cầu không công bố cách mở gói
+   `.a` (resources/packed/readme.txt), mà repo của app là công khai.
+8. Dark Souls Remastered: game chỉ vẽ mã có sẵn trong font gốc và lấy ảnh chữ ở ô cũ (chỉ đọc khoảng cách chữ từ
+   CCM): thêm mã mới thì bị bỏ qua, đổi vị trí ảnh thì vẫn ra hình cũ. Cách làm: chữ Việt font thiếu đổi sang mã ký hiệu
+   chữ game không dùng (bảng `font/english/gamevietsub-vi-map.json`), vẽ đè chữ Việt đúng ô ảnh của mã đó (chọn ô đủ
+   rộng). Chờ thử lại trong game.
+   Bản Việt hóa có sẵn trên máy thử dùng cách khác: thay chữ có dấu bằng ký tự có sẵn trong font gốc (≡ ∵ Я 㜁 ①…)
+   rồi vẽ lại hình các ký tự đó; app nhận ra kiểu này (ký tự lạ kẹp giữa chữ Latin trong một từ) và coi là đã dịch.
 
 ---
 

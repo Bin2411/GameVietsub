@@ -232,6 +232,7 @@ class UnityAssetsHandler(Handler):
         self.sheet_vi = 0
         self.ciphers: dict[str, str] = {}   # tên TextAsset -> kiểu mã hóa đã giải ("" nếu không mã hóa)
         self.vietnamese: set[str] = set()   # TextAsset "tiếng Anh" nhưng nội dung đã là tiếng Việt
+        self.font_dirs: list[Path] = []     # thư mục _Data: sau khi ghi, cho font TextMeshPro hiện được chữ Việt
 
     @property
     def notes(self) -> list[str]:
@@ -383,6 +384,12 @@ class UnityAssetsHandler(Handler):
                         units.append(TextUnit(file=path, key=f"i2:{t.get('Term')}", source=langs[en],
                                               context=t.get("Term", "")))
         return units
+
+    def finalize(self, backup, log=lambda m: None) -> int:
+        if not self.font_dirs:
+            return 0
+        from .unity_tmp import patch_game
+        return patch_game(self.font_dirs, backup, log)
 
     def write(self, path: Path, units, translations) -> bool:
         if not UnityPy:

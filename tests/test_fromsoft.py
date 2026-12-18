@@ -117,3 +117,82 @@ def test_fromsoft_without_mod_explains(tmp_path):
     (g / "DarkSoulsIII.exe").write_bytes(b"MZ")
     info = detect(g)
     assert info.engine == "FromSoftware (Dark Souls III)" and not info.targets and info.warnings
+
+
+def make_fmg1(entries: dict[int, str | None]) -> bytes:
+    """FMG phiên bản 1 (Dark Souls): nhóm 12 byte từ 0x1C, vị trí chuỗi 32 bit."""
+    ids = sorted(entries)
+    groups = []
+    for i, k in enumerate(ids):
+        if not groups or k != ids[i - 1] + 1:
+            groups.append([i, k, k])
+        else:
+            groups[-1][2] = k
+    table = 0x1C + len(groups) * 12
+    head = bytearray(0x1C)
+    head[2], head[8] = 1, 1
+    struct.pack_into("<iii", head, 0x0C, len(groups), len(ids), table)
+    out = bytearray(head + b"".join(struct.pack("<iii", *g) for g in groups) + b"\0" * (4 * len(ids)))
+    for i, k in enumerate(ids):
+        if entries[k] is not None:
+            struct.pack_into("<i", out, table + 4 * i, len(out))
+            out += entries[k].encode("utf-16le") + b"\0\0"
+    out += b"\0" * (-len(out) % 4)
+    struct.pack_into("<i", out, 4, len(out))
+    return bytes(out)
+
+
+def make_bnd3(files: list[tuple[int, str, bytes]]) -> bytes:
+    """BND3 như Dark Souls Remastered: cờ 0x74 (đảo bit = mã file + tên + cỡ gốc), mục 0x18 byte."""
+    n = len(files)
+    names, name_offs = b"", []
+    base = 0x20 + 0x18 * n
+    for _, name, _ in files:
+        name_offs.append(base + len(names))
+        names += name.encode("shift_jis") + b"\0"
+    data_start = (base + len(names) + 15) // 16 * 16
+    head = b"BND3" + b"07D7R6\0\0" + bytes([0x74, 0, 0, 0]) + struct.pack("<ii", n, base + len(names)) + b"\0" * 8
+    entries, data = b"", b""
+    for (fid, _, d), no in zip(files, name_offs):
+        data += b"\0" * (-len(data) % 16)
+        entries += struct.pack("<Iiiiii", 0x40, len(d), data_start + len(data), fid, no, len(d))
+        data += d
+    return head + entries + names + b"\0" * (data_start - base - len(names)) + data
+
+
+def test_dark_souls_bnd3_fmg1_loose_files(tmp_path):
+    g = tmp_path / "DARK SOULS REMASTERED"
+    (g / "msg" / "ENGLISH").mkdir(parents=True)
+    (g / "DarkSoulsRemastered.exe").write_bytes(b"MZ")
+    items = make_fmg1({100: "Estus Flask", 101: "Darksign", 105: None})
+    talk = make_fmg1({1: "Thank you, truly.", 2: "Bonfire"})
+    bnd = make_bnd3([(10, "N:\\FRPG\\data\\Msg\\Data_ENGLISH\\Item_name_.fmg", items),
+                     (11, "N:\\FRPG\\data\\Msg\\Data_ENGLISH\\Conversation_.fmg", talk)])
+    files = F.bnd3_read(bnd)
+    assert [f["id"] for f in files] == [10, 11] and files[0]["name"].endswith("Item_name_.fmg")
+    assert F.bnd3_write(bnd, [f["data"] for f in files]) == bnd                    # ghi lại trùng từng byte
+    assert F.fmg_read(items) == {100: "Estus Flask", 101: "Darksign", 105: None}
+    assert F.fmg_write(items, F.fmg_read(items)) == items
+    p = g / "msg" / "ENGLISH" / "item.msgbnd.dcx"
+    p.write_bytes(make_dcx(bnd))
+
+    from vietsub import detect
+    info = detect.detect(g)
+    assert [t.path for t in info.targets] == [p]
+    h = info.targets[0].handler
+    units = h.extract(p)
+    assert sorted(u.source for u in units) == ["Bonfire", "Darksign", "Estus Flask", "Thank you, truly."]
+    assert h.write(p, units, {u.source: "Việt " + u.source for u in units})
+    back = F.bnd3_read(F.dcx_read(p.read_bytes())[1])
+    assert F.fmg_read(back[0]["data"]) == {100: "Việt Estus Flask", 101: "Việt Darksign", 105: None}
+    assert back[1]["id"] == 11 and F.fmg_read(back[1]["data"])[2] == "Việt Bonfire"
+
+
+def test_remapped_vietnamese_counts_as_translated(tmp_path):
+    """Bản Việt hóa thay chữ có dấu bằng ký tự sẵn có trong font ("Qu≡ c∵u"): coi là đã dịch."""
+    g = tmp_path / "g"
+    (g / "msg" / "ENGLISH").mkdir(parents=True)
+    t = make_fmg1({1: "Qu≡ c∵u m∑t xanh", 2: "Th∝t ngu xu∬n...", 3: "Raw Iaito", 4: "Ch≡i 㜁ng"})
+    p = g / "msg" / "ENGLISH" / "item.msgbnd.dcx"
+    p.write_bytes(make_dcx(make_bnd3([(10, "N:\\x\\Weapon_name_.fmg", t)])))
+    assert [u.source for u in F.FmgBundleHandler().extract(p)] == ["Raw Iaito"]

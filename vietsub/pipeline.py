@@ -59,6 +59,7 @@ class RunReport:
     files_written: int = 0
     spent_usd: float = 0.0
     stopped_by_budget: bool = False
+    stopped_by_guard: bool = False    # chế độ bảo vệ máy dừng buổi dịch (hết thời gian buổi)
     cancelled: bool = False
     font_problems: list[dict] = field(default_factory=list)
     messages: list[str] = field(default_factory=list)
@@ -114,6 +115,7 @@ class Pipeline:
         self.name, self.root, self.key, self.s = name, Path(root), key, settings
         self.tm = tm or TranslationMemory()
         self._translator = translator
+        self._guard = None
         self.log = log
         self.progress = progress or (lambda done, total: None)
         self.genres, self.description = genres, description
@@ -124,9 +126,23 @@ class Pipeline:
 
     # ------------------------------------------------------------------ tiện ích
     @property
+    def local(self) -> bool:
+        """Dịch bằng AI chạy trên máy (Ollama) thay cho Claude API."""
+        return getattr(self.s, "engine", "claude") == "ollama"
+
+    def model_for(self, kind: str) -> str:
+        if self.local:
+            return "ollama:" + self.s.ollama_model
+        return self.s.model_short if kind == "short" else self.s.model_long
+
+    @property
     def translator(self) -> Translator:
         if self._translator is None:
-            self._translator = Translator(self.s, log=self.log)
+            if self.local:
+                from .local_llm import OllamaTranslator
+                self._translator = OllamaTranslator(self.s.ollama_url, log=self.log)
+            else:
+                self._translator = Translator(self.s, log=self.log)
         return self._translator
 
     def cancel(self) -> None:
@@ -289,11 +305,14 @@ class Pipeline:
         todo = self._group_numbers([it for it in items.values() if it.translation is None])
         merged = sum(len(it.group) for it in todo)
         batches: list[tuple[str, list[Item]]] = []
-        for kind, model in (("short", self.s.model_short), ("long", self.s.model_long)):
+        max_items = self.s.local_batch_items if self.local else self.s.batch_max_items
+        max_chars = self.s.local_batch_chars if self.local else self.s.batch_max_chars
+        for kind in ("short", "long"):
+            model = self.model_for(kind)
             cur: list[Item] = []
             chars = 0
             for it in (x for x in todo if x.kind == kind):
-                if cur and (len(cur) >= self.s.batch_max_items or chars + len(it.protected) > self.s.batch_max_chars):
+                if cur and (len(cur) >= max_items or chars + len(it.protected) > max_chars):
                     batches.append((model, cur))
                     cur, chars = [], 0
                 cur.append(it)
@@ -381,10 +400,10 @@ class Pipeline:
     def translate(self, plan: Plan, workers: int = 4) -> RunReport:
         rep = RunReport()
         budget = Budget(self.s.budget_usd)
-        if self.s.batch_api:
+        if self.s.batch_api and not self.local:
             self._translate_batch_api(plan, budget, rep)
-        else:
-            self._translate_realtime(plan, budget, rep, workers)
+        else:                               # AI trên máy: một lô một lúc (GPU chỉ chạy được một yêu cầu)
+            self._translate_realtime(plan, budget, rep, 1 if self.local else workers)
         rep.spent_usd = round(budget.spent, 4)
         rep.failed = sum(1 for it in plan.items.values() if it.translation is None) - rep.skipped_budget
         return rep
@@ -402,10 +421,20 @@ class Pipeline:
                      for i, it in enumerate(batch)]
             return self.translator.translate(model, plan.system_prompt, items)
 
+        guard = None
+        if self.local:                      # AI trên máy: nghỉ giữa lô, canh nhiệt độ GPU, giới hạn thời gian buổi
+            from .gpu_guard import GpuGuard
+            guard = GpuGuard(self.s, self.log, self._cancel.is_set)
+        self._guard = guard
+
         with ThreadPoolExecutor(max_workers=workers) as ex:
             inflight = {}
             while queue or inflight:
-                while queue and len(inflight) < workers and not self._cancel.is_set() and not rep.stopped_by_budget:
+                while (queue and len(inflight) < workers and not self._cancel.is_set() and not rep.stopped_by_budget
+                       and not rep.stopped_by_guard):
+                    if guard and not guard.before_batch():
+                        rep.stopped_by_guard = not self._cancel.is_set()
+                        break
                     model, batch = queue[0]
                     _, _, est = self._batch_estimate(model, batch, sys_tokens, model not in seen_models)
                     est *= 1.3  # biên an toàn
@@ -449,11 +478,14 @@ class Pipeline:
             rep.cancelled = True
             return
         # Thử lại một lần các chuỗi lỗi (sai ký hiệu bảo vệ, thiếu id...) theo lô nhỏ bằng model dịch thoại.
-        if retry and not rep.stopped_by_budget:
+        if retry and not rep.stopped_by_budget and not rep.stopped_by_guard:
             self.log(f"Thử lại {len(retry)} chuỗi bị lỗi...")
-            model = self.s.model_long
+            model = self.model_for("long")
             for k in range(0, len(retry), 10):
                 batch = retry[k:k + 10]
+                if self._guard and not self._guard.before_batch():
+                    rep.stopped_by_guard = not self._cancel.is_set()
+                    break
                 _, _, est = self._batch_estimate(model, batch, sys_tokens, False)
                 if not budget.try_reserve(est * 1.3):
                     rep.stopped_by_budget = True

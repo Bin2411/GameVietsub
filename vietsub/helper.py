@@ -89,6 +89,32 @@ def text_of(message) -> str:
     return "".join(b.text for b in message.content if getattr(b, "type", "") == "text").strip()
 
 
+RETRY_DELAY = 5          # giây chờ trước khi tự gửi lại câu hỏi khi mạng / máy chủ AI lỗi tạm thời
+
+
+def is_transient(e: Exception) -> bool:
+    """Lỗi tạm thời (mạng chập chờn, hết thời gian chờ, máy chủ quá tải): gửi lại câu hỏi là có thể được.
+    Lỗi API key, quyền, yêu cầu sai thì không: gửi lại cũng vô ích."""
+    try:
+        import anthropic
+    except ImportError:
+        anthropic = None
+    if anthropic is not None:
+        if isinstance(e, (anthropic.AuthenticationError, anthropic.PermissionDeniedError,
+                          anthropic.BadRequestError, anthropic.NotFoundError)):
+            return False
+        if isinstance(e, (anthropic.APIConnectionError, anthropic.RateLimitError)):   # gồm cả APITimeoutError
+            return True
+        if isinstance(e, anthropic.APIStatusError):
+            return e.status_code in (408, 409, 425, 429) or e.status_code >= 500
+        if isinstance(e, anthropic.APIError) and "overloaded" in str(e).lower():     # lỗi giữa lúc đang trả lời
+            return True
+    if isinstance(e, (ConnectionError, TimeoutError)):
+        return True
+    name = type(e).__name__                       # lỗi mạng tầng dưới (httpx) lọt ra giữa lúc nhận câu trả lời
+    return any(k in name for k in ("Timeout", "Connect", "RemoteProtocol", "ReadError", "NetworkError"))
+
+
 class GameHelper:
     def __init__(self, settings: Settings, client=None):
         self.s = settings

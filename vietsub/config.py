@@ -22,6 +22,17 @@ PRESETS = {
 @dataclass
 class Settings:
     api_key: str = ""                 # để trống thì dùng biến môi trường ANTHROPIC_API_KEY / ant auth login
+    engine: str = "claude"            # bộ dịch: "claude" (API, trả phí) hoặc "ollama" (AI chạy trên máy, miễn phí)
+    ollama_url: str = "http://localhost:11434"
+    ollama_model: str = "gemma3:12b"   # thử 3 model trên RTX 4060 8 GB: gemma3:12b dịch đúng thuật ngữ nhất
+    local_batch_items: int = 12       # AI trên máy: lô nhỏ hơn để model nhỏ giữ đúng định dạng
+    local_batch_chars: int = 2000
+    # chế độ bảo vệ máy khi dịch bằng AI trên máy (gpu_guard.py)
+    protect_enabled: bool = True
+    protect_pause_s: int = 3          # nghỉ giữa các lô (giây)
+    protect_max_temp: int = 80        # GPU đạt ngưỡng này (°C) thì tạm dừng
+    protect_resume_temp: int = 70     # ... tới khi nguội xuống mức này
+    protect_session_min: int = 60     # dịch tối đa bao nhiêu phút mỗi buổi (0 = không giới hạn)
     preset: str = "chat_luong"
     model_short: str = "claude-haiku-5-5"
     model_long: str = "claude-opus-5-5"
@@ -40,6 +51,7 @@ class Settings:
     extra_library_paths: list[str] = field(default_factory=list)
     manual_games: list[dict] = field(default_factory=list)  # game thêm tay: {"name","path"}
     check_updates: bool = True   # tự kiểm tra bản mới khi mở app
+    show_owned: bool = True           # hiện cả game đã mua trên Steam nhưng chưa cài (owned.py)
     community_lookup: bool = True     # tra tiếng Việt chính thức trên Steam và bản Việt hóa của các nhóm
     virustotal_api_key: str = ""      # tùy chọn: tra mã băm file trên VirusTotal (chỉ gửi mã băm, không gửi file)
     # trợ lý khi đang chơi game (cửa sổ nổi trên game)
@@ -54,6 +66,10 @@ class Settings:
             self.preset = name
             for k, v in PRESETS[name].items():
                 setattr(self, k, v)
+
+    def can_translate(self) -> bool:
+        """Có bộ dịch dùng được: AI trên máy (Ollama) hoặc có khóa Claude API."""
+        return self.engine == "ollama" or bool(self.resolved_api_key())
 
     def resolved_api_key(self) -> str | None:
         return self.api_key.strip() or os.environ.get("ANTHROPIC_API_KEY") or None

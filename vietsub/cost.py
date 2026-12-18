@@ -20,6 +20,8 @@ THINKING_OVERHEAD = {"claude-opus-5-5": 0.25, "claude-sonnet-5-5": 0.0, "claude-
 
 
 def price(model: str) -> dict:
+    if model.startswith("ollama:"):                 # AI chạy trên máy: miễn phí
+        return {"in": 0.0, "out": 0.0, "cache_read": 0.0}
     return PRICES.get(model) or PRICES["claude-opus-5-5"]
 
 

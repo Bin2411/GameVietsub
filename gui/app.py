@@ -12,7 +12,7 @@ from pathlib import Path
 from PySide6.QtCore import QFileSystemWatcher, QObject, Qt, QThread, QTimer, QUrl, Signal, Slot
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
-                               QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
+                               QDialogButtonBox, QDoubleSpinBox, QSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
                                QHeaderView, QInputDialog, QSizePolicy, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
                                QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
@@ -35,7 +35,8 @@ from vietsub.fonts import system_vietnamese_fonts
 from vietsub.paths import data_dir, tools_dir
 from vietsub.pipeline import Pipeline, glossary_path
 from vietsub import updater
-from vietsub.steam import Game, fetch_store_info, find_steam_root, sync_library, watch_paths
+from vietsub.steam import Game, app_activity, fetch_store_info, find_steam_root, owned_appids, sync_library, watch_paths
+from vietsub import owned as owned_games
 
 MODELS = ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"]
 PRESET_NAMES = {"chat_luong": "Chất lượng (Haiku + Opus 5.5)", "can_bang": "Cân bằng (Haiku + Sonnet 5.5)",
@@ -117,6 +118,35 @@ class SettingsDialog(QDialog):
         self.key.setEchoMode(QLineEdit.Password)
         self.key.setPlaceholderText("sk-ant-... (để trống nếu đã đặt ANTHROPIC_API_KEY)")
         f.addRow("Claude API key", self.key)
+        self.engine = QComboBox()
+        self.engine.addItem("Claude API (chất lượng cao, trả phí)", "claude")
+        self.engine.addItem("AI chạy trên máy qua Ollama (miễn phí, chậm hơn)", "ollama")
+        self.engine.setCurrentIndex(1 if s.engine == "ollama" else 0)
+        f.addRow("Bộ dịch", self.engine)
+        self.o_model = QComboBox(); self.o_model.setEditable(True)
+        from vietsub.local_llm import list_models
+        have = list_models(s.ollama_url, timeout=1.0) or []
+        self.o_model.addItems(list(dict.fromkeys(have + ["gemma3:12b", "qwen3:8b", "aya-expanse:8b", "gemma3:4b"])))
+        self.o_model.setCurrentText(s.ollama_model)
+        self.o_model.setToolTip("Model đã tải trong Ollama (lệnh: ollama pull <tên>). Máy 8 GB VRAM: gemma3:12b (đúng nhất) hoặc qwen3:8b (nhanh hơn).")
+        f.addRow("Model AI trên máy", self.o_model)
+        self.o_url = QLineEdit(s.ollama_url)
+        f.addRow("Địa chỉ Ollama", self.o_url)
+        self.protect = QCheckBox("Bảo vệ máy khi dịch bằng AI trên máy: nghỉ giữa các lô, canh nhiệt độ GPU")
+        self.protect.setChecked(s.protect_enabled)
+        f.addRow(self.protect)
+        self.p_pause = QSpinBox(); self.p_pause.setRange(0, 120); self.p_pause.setSuffix(" giây")
+        self.p_pause.setValue(s.protect_pause_s)
+        f.addRow("   Nghỉ giữa các lô", self.p_pause)
+        self.p_hot = QSpinBox(); self.p_hot.setRange(60, 95); self.p_hot.setSuffix(" °C")
+        self.p_hot.setValue(s.protect_max_temp)
+        self.p_cool = QSpinBox(); self.p_cool.setRange(40, 90); self.p_cool.setSuffix(" °C")
+        self.p_cool.setValue(s.protect_resume_temp)
+        f.addRow("   GPU nóng tới thì tạm dừng", self.p_hot)
+        f.addRow("   ...và dịch tiếp khi nguội còn", self.p_cool)
+        self.p_session = QSpinBox(); self.p_session.setRange(0, 1440); self.p_session.setSuffix(" phút")
+        self.p_session.setSpecialValueText("Không giới hạn"); self.p_session.setValue(s.protect_session_min)
+        f.addRow("   Dịch tối đa mỗi buổi", self.p_session)
         self.preset = QComboBox()
         for k, v in PRESET_NAMES.items():
             self.preset.addItem(v, k)
@@ -147,6 +177,9 @@ class SettingsDialog(QDialog):
         self.upd = QCheckBox("Tự kiểm tra bản cập nhật của app khi mở")
         self.upd.setChecked(s.check_updates)
         f.addRow(self.upd)
+        self.owned = QCheckBox("Hiện cả game đã mua trên Steam nhưng chưa cài (tự cập nhật khi mua game mới)")
+        self.owned.setChecked(s.show_owned)
+        f.addRow(self.owned)
         self.community = QCheckBox("Tra tiếng Việt trên Steam và bản Việt hóa của các nhóm (cần mạng)")
         self.community.setChecked(s.community_lookup)
         f.addRow(self.community)
@@ -182,6 +215,13 @@ class SettingsDialog(QDialog):
     def apply(self):
         s = self.s
         s.api_key = self.key.text().strip()
+        s.engine = self.engine.currentData()
+        s.ollama_model = self.o_model.currentText().strip() or "gemma3:12b"
+        s.ollama_url = self.o_url.text().strip() or "http://localhost:11434"
+        s.protect_enabled, s.protect_pause_s = self.protect.isChecked(), self.p_pause.value()
+        s.protect_max_temp = self.p_hot.value()
+        s.protect_resume_temp = min(self.p_cool.value(), self.p_hot.value() - 5)
+        s.protect_session_min = self.p_session.value()
         s.preset = self.preset.currentData()
         s.model_short, s.model_long = self.m_short.currentText().strip(), self.m_long.currentText().strip()
         s.budget_usd = self.budget.value()
@@ -190,6 +230,7 @@ class SettingsDialog(QDialog):
         s.custom_steam_path = self.steam.text().strip()
         s.check_updates = self.upd.isChecked()
         s.community_lookup = self.community.isChecked()
+        s.show_owned = self.owned.isChecked()
         s.virustotal_api_key = self.vt.text().strip()
         s.helper_hotkey, s.helper_auto_screenshot = self.h_key.isChecked(), self.h_shot.isChecked()
         s.helper_web_search = self.h_web.isChecked()
@@ -197,6 +238,8 @@ class SettingsDialog(QDialog):
 
 
 class MainWindow(QMainWindow):
+    INTRO_AI = ("App sẽ quét file chữ tiếng Anh của game, tính chi phí dự kiến và cho bạn xem trước chữ tiếng Việt "
+                "bằng font của game. Chưa tốn tiền cho tới khi bạn bấm \"Bắt đầu dịch\".")
     update_found = Signal(object)
     vn_status = Signal(str, object)    # khóa game, VNStatus (từ luồng tra cứu nền)
     vn_done = Signal(str)
@@ -206,6 +249,7 @@ class MainWindow(QMainWindow):
     news_loaded = Signal(str, object)    # appid, danh sách tin của một game
     lib_news_done = Signal(object)        # tin của cả thư viện
     wish_done = Signal(object, object, str)  # wishlist, đợt giảm mới, lỗi (nếu có)
+    owned_done = Signal(object)          # (thư mục Steam, lỗi): đã tra xong tên các game đã mua
     task_progress = Signal(str, int, int)  # tiến trình của việc nền chạy bằng luồng Python
 
     def __init__(self):
@@ -214,6 +258,8 @@ class MainWindow(QMainWindow):
         self.resize(1280, 760)
         self.s = load_settings()
         self.games: list[Game] = []
+        self.owned: list[Game] = []              # game đã mua trên Steam nhưng chưa cài
+        self._owned_busy = False
         self.pipeline: Pipeline | None = None
         self._thread: QThread | None = None
         self._last_info = None
@@ -222,6 +268,7 @@ class MainWindow(QMainWindow):
         self._mods_busy: set[str] = set()
         self._vn_running = False
         self.mods_found.connect(self._on_mods)
+        self.owned_done.connect(self._on_owned)
         self.fresh: dict[str, list] = {}         # độ mới của các bản Việt hóa (cũ / có thể cũ / ổn)
         self.vh_notifs: list = []                # thông báo: bản Việt hóa mới / vừa cập nhật / vừa bị cũ
         self.fresh_done.connect(self._on_fresh)
@@ -418,8 +465,7 @@ class MainWindow(QMainWindow):
         self.ai_card = QFrame(); self.ai_card.setObjectName("card")
         al = QVBoxLayout(self.ai_card); al.setContentsMargins(18, 12, 18, 14); al.setSpacing(10)
         s2 = QLabel("DỊCH VIỆT HÓA BẰNG AI"); s2.setObjectName("sectionTitle")
-        self.ai_intro = QLabel("App sẽ quét file chữ tiếng Anh của game, tính chi phí dự kiến và cho bạn xem trước "
-                               "chữ tiếng Việt bằng font của game. Chưa tốn tiền cho tới khi bạn bấm \"Bắt đầu dịch\".")
+        self.ai_intro = QLabel(self.INTRO_AI)
         self.ai_intro.setWordWrap(True); self.ai_intro.setObjectName("muted")
         self.btn_go = QPushButton("🌐  Dịch Việt hóa"); self.btn_go.setObjectName("primary")
         self.btn_go.setToolTip("Quét game và tính chi phí (không tốn phí)")
@@ -463,7 +509,11 @@ class MainWindow(QMainWindow):
                       (self.btn_compare, self.compare_models),
                       (self.btn_cancel, self.cancel)):
             b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
+        self.btn_install = QPushButton("⬇  Cài trong Steam"); self.btn_install.setObjectName("primary")
+        self.btn_install.setToolTip("Mở hộp cài đặt của Steam cho game này")
+        self.btn_install.clicked.connect(self.install_in_steam); self.btn_install.hide()
         al.addWidget(s2); al.addWidget(self.ai_intro); al.addWidget(self.btn_go, 0, Qt.AlignLeft)
+        al.addWidget(self.btn_install, 0, Qt.AlignLeft)
         al.addWidget(self.steps); al.addWidget(self.bar); al.addWidget(self.bar_text)
         al.addWidget(self.engine); al.addWidget(self.btn_cancel, 0, Qt.AlignLeft)
         self.plan_dlg = PlanDialog(self.plan_box, self)
@@ -597,7 +647,7 @@ class MainWindow(QMainWindow):
         if not g:
             return {}
         pl = Pipeline(g.name, g.path, g.key, self.s, log=lambda m: None)
-        if self.live_spent >= self.s.budget_usd or not self.s.resolved_api_key():
+        if self.live_spent >= self.s.budget_usd or not self.s.can_translate():
             from vietsub.formats.base import TextUnit       # hết trần chi phí / chưa có key: chỉ phần miễn phí
             from vietsub.detect import EngineInfo
             plan = pl.plan(EngineInfo("Unity", Path(g.path)),
@@ -636,6 +686,7 @@ class MainWindow(QMainWindow):
         games += [Game(name=m["name"], path=Path(m["path"]), source="manual") for m in self.s.manual_games
                   if Path(m["path"]).is_dir()]
         self.games = games
+        self._load_owned(root, user)
         self.task_set("lib", 2, 3)
         self._filter(keep)
         self._rewatch(root)
@@ -650,8 +701,64 @@ class MainWindow(QMainWindow):
             return
         self.log(f"Steam: {root or 'không tìm thấy (có thể thêm game thủ công)'} - {len(self.games)} game"
                  + (f", tài khoản {user.persona or user.account}." if user else "."))
-        if not self.s.resolved_api_key():
-            self.log("Chưa có API key: mở Cài đặt để nhập (hoặc đặt biến môi trường ANTHROPIC_API_KEY).")
+        if not self.s.can_translate():
+            self.log("Chưa có API key: mở Cài đặt để nhập (hoặc đặt biến môi trường ANTHROPIC_API_KEY), hoặc chọn "
+                     "dịch bằng AI trên máy (Ollama).")
+
+    def _load_owned(self, root, user=None):
+        """Game đã mua chưa cài: lấy ngay từ tên đã lưu, tra tên của appid mới (game vừa mua) ở luồng nền."""
+        if not self.s.show_owned or not root:
+            self.owned = []
+            return
+        ids = owned_appids(root)
+        cache = owned_games.load_cache()
+        self.owned = owned_games.not_installed(root, {g.appid for g in self.games if g.appid}, cache, ids)
+        if user:
+            act = app_activity(root, user)
+            for g in self.owned:
+                a = act.get(g.appid, {})
+                g.last_played, g.playtime_min = a.get("last_played", 0), a.get("playtime", 0)
+        if self._owned_busy or not ids - set(cache):
+            return
+        self._owned_busy = True
+
+        def work():
+            err = ""
+            try:
+                owned_games.resolve(ids, cache)
+                owned_games.save_cache(cache)
+            except Exception as e:
+                err = str(e)
+            try:
+                self.owned_done.emit((root, user, err))
+            except (RuntimeError, TypeError):
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_owned(self, res):
+        root, user, err = res
+        self._owned_busy = False
+        if err:
+            self.log(f"Không tra được tên các game đã mua trên Steam (cần mạng): {err}")
+            return
+        before = {g.appid for g in self.owned}
+        self._load_owned(root, user)
+        new = [g.name for g in self.owned if g.appid not in before]
+        if new and before:
+            self.log("Tài khoản Steam vừa có thêm (chưa cài): " + ", ".join(new))
+            self.toast(f"Steam vừa có game mới: {', '.join(new[:3])}. Chọn game rồi bấm \"Cài trong Steam\"; cài xong "
+                       "app tự hiện để Việt hóa.", "ok")
+        elif new:
+            self.log(f"Đã đọc {len(new)} game đã mua trên Steam nhưng chưa cài (ghi \"chưa cài\" trong danh sách).")
+        self._filter()
+        self.lookup_vietnamese()
+
+    def install_in_steam(self):
+        g = self.current()
+        if g and g.appid:
+            QDesktopServices.openUrl(QUrl(f"steam://install/{g.appid}"))
+            self.toast(f"Đã mở hộp cài {g.name} trong Steam. Cài xong, game tự hiện trong app để Việt hóa.", "ok")
 
     def _rewatch(self, root):
         old = self.watcher.files() + self.watcher.directories()
@@ -676,8 +783,11 @@ class MainWindow(QMainWindow):
         for g in shown:
             row = self.list.rowCount()
             self.list.insertRow(row)
-            tag = "  (thêm tay)" if g.source == "manual" else ("" if g.installed else "  (đang tải/cập nhật)")
+            tag = {"manual": "  (thêm tay)", "owned": "  (chưa cài)"}.get(
+                g.source, "" if g.installed else "  (đang tải/cập nhật)")
             it = QTableWidgetItem(g.name + tag)
+            if g.source == "owned":
+                it.setForeground(QBrush(QColor(theme.MUTED)))
             it.setData(Qt.UserRole, g)
             f = QFont(self.list.font()); f.setPointSizeF(9.5); it.setFont(f)
             self.list.setItem(row, 0, it)
@@ -689,7 +799,7 @@ class MainWindow(QMainWindow):
             pt.setForeground(QBrush(QColor(theme.TEXT if g.playtime_min else theme.MUTED)))
             self.list.setItem(row, 3, pt)
             self._paint_row(row, g)
-            if keep and g.path == keep.path:
+            if keep and (g.key, g.source, g.path) == (keep.key, keep.source, keep.path):
                 self.list.selectRow(row)
         self.list.blockSignals(False)
         if keep and self.current() is None:
@@ -702,11 +812,11 @@ class MainWindow(QMainWindow):
         cond = TIME_FILTERS[max(0, self.f_time.currentIndex())][1]
         key, rev = SORTS[max(0, self.f_sort.currentIndex())][1]
         out = []
-        for g in self.games:
+        for g in self.games + self.owned:
             if q and q not in g.name.lower():
                 continue
             if cats == "app":
-                if not BackupManager(g.key, g.path).has_backup() and not BackupManager(g.key, g.path).snapshots():
+                if g.source == "owned" or not BackupManager(g.key, g.path).has_backup() and not BackupManager(g.key, g.path).snapshots():
                     continue
             elif cats and self._category(g) not in cats:
                 continue
@@ -835,7 +945,7 @@ class MainWindow(QMainWindow):
         self._plan = None
         if g:
             self.title.setText(g.name)
-            self.path.setText(str(g.path))
+            self.path.setText("Chưa cài trên máy" if g.source == "owned" else str(g.path))
             self._show_steam(g)
             self._reset_ai()
             self.stack.setCurrentIndex(1)
@@ -852,11 +962,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------ chi tiết kiểu Steam
     def _show_steam(self, g: Game):
         root = find_steam_root(self.s.custom_steam_path)
-        imgs = library_images(root, g.appid) if g.source == "steam" else {}
+        imgs = library_images(root, g.appid) if g.source in ("steam", "owned") else {}
         self.hero.set_game(g.name, imgs.get("hero") or imgs.get("header"), imgs.get("logo"))
-        self.t_play.set(fmt_hours(g.playtime_min) if g.source == "steam" else "—")
+        self.t_play.set(fmt_hours(g.playtime_min) if g.source in ("steam", "owned") else "—")
         self.t_2wk.set(fmt_hours(g.playtime_2wks_min) if g.playtime_2wks_min else "—")
-        self.t_last.set(fmt_ago(g.last_played) if g.source == "steam" else "—")
+        self.t_last.set(fmt_ago(g.last_played) if g.source in ("steam", "owned") else "—")
         self.t_size.set(fmt_size(g.size_bytes))
         self._show_news_for(g)
         user = current_user(root) if root else None
@@ -890,11 +1000,16 @@ class MainWindow(QMainWindow):
         """Game đã có tiếng Việt (Steam hoặc bản miễn phí) thì không cần phần dịch bằng AI."""
         g = self.current()
         cat = self._category(g) if g else "unknown"
-        self.ai_card.setVisible(cat not in ("steam", "free"))
+        owned = bool(g and g.source == "owned")
+        self.ai_card.setVisible(owned or cat not in ("steam", "free"))
 
     def _reset_ai(self):
         """Trạng thái gọn: chỉ một nút "Dịch Việt hóa"."""
-        self.ai_intro.show(); self.btn_go.show()
+        g = self.current()
+        owned = bool(g and g.source == "owned")
+        self.ai_intro.setText("Game đã mua nhưng chưa cài nên app chưa đọc được chữ của game. Bấm \"Cài trong Steam\": "
+                              "cài xong game tự hiện trong danh sách để Việt hóa." if owned else self.INTRO_AI)
+        self.ai_intro.show(); self.btn_go.setVisible(not owned); self.btn_install.setVisible(owned)
         for w_ in (self.steps, self.bar, self.bar_text, self.engine, self.plan_box, self.btn_cancel):
             w_.hide()
         self.steps.set_state(-1)
@@ -913,7 +1028,7 @@ class MainWindow(QMainWindow):
         self._idle("", -1)
 
     def _refresh_restore(self, g: Game | None):
-        if not g:
+        if not g or g.source == "owned":
             self.restore_card.hide()
             return
         if runtime.status(g.path) == "ours":
@@ -978,7 +1093,7 @@ class MainWindow(QMainWindow):
             if refresh:
                 self._vn_again = True                    # đang tra dở: tra lại đầy đủ ngay sau khi xong
             return
-        games = [g for g in self.games if refresh or g.key not in self.vn]
+        games = [g for g in self.games + self.owned if refresh or g.key not in self.vn]
         if not games:
             return
         self._vn_running = True
@@ -1049,6 +1164,8 @@ class MainWindow(QMainWindow):
         badges = []
         if g.source == "manual":
             badges.append(("Thêm tay", theme.GRAY))
+        elif g.source == "owned":
+            badges.append(("Chưa cài", theme.GRAY))
         elif not g.installed:
             badges.append(("Đang tải/cập nhật", theme.ORANGE))
         st = self.vn.get(g.key)
@@ -1626,7 +1743,8 @@ class MainWindow(QMainWindow):
             pass
 
     def _busy(self, busy: bool):
-        has = self.current() is not None
+        cur = self.current()
+        has = cur is not None and cur.source != "owned"
         for b in (self.btn_go, self.btn_start, self.btn_gloss, self.btn_drop, self.btn_compare, self.btn_restore, self.btn_reapply,
                   self.btn_font):
             b.setEnabled(has and not busy)
@@ -1809,8 +1927,11 @@ class MainWindow(QMainWindow):
                 self.chk_runtime.setToolTip("Game đã có BepInEx / bản Việt hóa plugin khác: gỡ bản đó trước.")
         sample = next((u.source.strip() for u in units if 20 <= len(u.source.strip()) <= 90), "")
         self.font_picker.set_fonts(fonts, sample, self.s.strip_diacritics)
-        self.btn_start.setText(f"▶  Bắt đầu dịch (~${e.usd:.2f})" if plan.batches else "▶  Ghi bản dịch vào game "
-                               "(miễn phí)")
+        if plan.batches and self.s.engine == "ollama":
+            self.btn_start.setText(f"▶  Bắt đầu dịch bằng AI trên máy ({e.items:,} câu, miễn phí)")
+        else:
+            self.btn_start.setText(f"▶  Bắt đầu dịch (~${e.usd:.2f})" if plan.batches else "▶  Ghi bản dịch vào "
+                                   "game (miễn phí)")
 
     def compare_models(self):
         pl, plan = self.pipeline, self._plan
@@ -1833,8 +1954,20 @@ class MainWindow(QMainWindow):
         g = self.current()
         if not pl or not plan or not g:
             return
-        if plan.batches and not self.s.resolved_api_key():
-            QMessageBox.information(self, "Thiếu API key", "Hãy nhập Claude API key trong phần Cài đặt trước.")
+        if plan.batches and self.s.engine == "ollama":
+            from vietsub.local_llm import list_models
+            have = list_models(self.s.ollama_url)
+            if have is None:
+                QMessageBox.information(self, "Chưa mở Ollama", "Không kết nối được Ollama. Hãy cài Ollama từ "
+                                        "ollama.com, mở nó lên rồi bấm lại.")
+                return
+            if not any(m == self.s.ollama_model or m.split(":")[0] == self.s.ollama_model for m in have):
+                QMessageBox.information(self, "Chưa có model", f"Ollama chưa có model \"{self.s.ollama_model}\".\n"
+                                        f"Mở cửa sổ lệnh và chạy:  ollama pull {self.s.ollama_model}")
+                return
+        elif plan.batches and not self.s.resolved_api_key():
+            QMessageBox.information(self, "Thiếu API key", "Hãy nhập Claude API key trong phần Cài đặt trước, "
+                                    "hoặc chọn dịch bằng AI trên máy (Ollama).")
             return
         e = plan.estimate
         if plan.batches and e.usd > self.s.budget_usd:
@@ -1872,6 +2005,9 @@ class MainWindow(QMainWindow):
                   step=2 if plan.batches else 3)
 
     def _finished(self, rep):
+        if rep and getattr(rep, "stopped_by_guard", False):
+            self.toast("Bảo vệ máy: đã hết thời gian của buổi dịch. Phần đã dịch đã được ghi; bấm dịch lại để "
+                       "chạy tiếp.", "ok")
         self.log(f"Xong: dịch {rep.translated} chuỗi, lỗi {rep.failed}, chưa dịch vì trần chi phí "
                  f"{rep.skipped_budget}, ghi {rep.files_written} file, tốn ${rep.spent_usd:.4f}.")
         self.bar.animate_to(1, 1)

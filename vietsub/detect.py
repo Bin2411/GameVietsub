@@ -134,10 +134,21 @@ def _detect(root: Path) -> EngineInfo:
     if fs_game:
         info = EngineInfo(f"FromSoftware ({fs_game})", root)
         msgs = fromsoft.modengine_msg_files(root)
-        info.targets = [Target(p, fromsoft.FmgBundleHandler()) for p in msgs]
+        loose = [] if msgs else fromsoft.loose_msg_files(root)
+        if msgs:
+            info.targets = [Target(p, fromsoft.FmgBundleHandler()) for p in msgs]
+        else:                               # một đối tượng chung: thêm dấu vào font một lần sau khi ghi
+            handler = fromsoft.FmgBundleHandler(root)
+            info.targets = [Target(p, handler) for p in loose]
         if msgs:
             info.notes.append("Game đang dùng bản Việt hóa dạng Mod Engine (thư mục mods): app chỉ dịch nốt phần "
                               "còn sót và sửa trong thư mục mods, không đụng vào gói dữ liệu của game.")
+        elif loose:
+            info.notes.append("Dữ liệu game đã được giải nén (thư mục msg): app sửa trực tiếp các gói chữ tiếng Anh "
+                              f"trong {loose[0].parent.relative_to(root).as_posix()} (có sao lưu, khôi phục được); "
+                              "trong game chọn ngôn ngữ English.")
+            info.notes.append("Font tiếng Anh của game (font/english/*.ccm + .tpf) thiếu chữ có dấu: khi ghi, app tự "
+                              "ghép thêm chữ tiếng Việt vào font từ các chữ và dấu sẵn có.")
         else:
             info.warnings.append("Chữ của game FromSoftware nằm trong gói dữ liệu mã hóa, app chưa đọc được. Nếu "
                                  "có bản Việt hóa dạng Mod Engine, hãy cài vào game rồi quét lại: app sẽ dịch nốt "
@@ -201,6 +212,11 @@ def _detect(root: Path) -> EngineInfo:
             ac = d / "Managed" / "Assembly-CSharp.dll"
             if ac.exists() and b"I2.Loc" in ac.read_bytes():
                 info.notes.append("Game dùng I2 Localization.")
+        uh = next((t.handler for t in info.targets if isinstance(t.handler, unity_mod.UnityAssetsHandler)), None)
+        if uh is not None:                  # một lần sau khi ghi: thêm font dự phòng có chữ Việt cho font TMP thiếu
+            uh.font_dirs = data_dirs
+            info.notes.append("Font TextMeshPro thiếu chữ có dấu sẽ được thêm font dự phòng có chữ Việt (font động "
+                              "sẵn có của game) khi ghi.")
         info.warnings.append("Nếu game dùng font TextMeshPro không có dấu tiếng Việt, hãy bật tùy chọn "
                              "\"bỏ dấu\" hoặc dùng công cụ thay font riêng cho Unity.")
         return info

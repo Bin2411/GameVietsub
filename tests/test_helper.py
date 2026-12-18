@@ -182,3 +182,50 @@ def test_overlay_translate_screen(monkeypatch):
     assert "[Dịch màn hình]" in SYSTEM_PROMPT and "Lão thợ rèn" in ov._bubble.label.text()
     assert ov.input.toPlainText() == "câu đang gõ dở"           # không xóa chữ người chơi đang gõ
     ov.close()
+
+
+def test_is_transient():
+    import anthropic
+    import httpx2 as httpx
+    from vietsub.helper import is_transient
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+    assert is_transient(anthropic.APIConnectionError(request=req))
+    assert is_transient(anthropic.APITimeoutError(request=req))
+    assert is_transient(anthropic.InternalServerError("overloaded", response=httpx.Response(529, request=req), body=None))
+    assert is_transient(httpx.ReadError("connection reset"))
+    assert not is_transient(anthropic.AuthenticationError("bad key", response=httpx.Response(401, request=req), body=None))
+    assert not is_transient(ValueError("x"))
+
+
+def test_overlay_retries_on_network_error(monkeypatch):
+    import httpx2 as httpx
+    import anthropic
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    import vietsub.helper as hp
+    from gui.overlay import HelperOverlay
+    monkeypatch.setattr(hp, "RETRY_DELAY", 0.2)
+    req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+
+    class Flaky(FakeClient):
+        def __init__(self):
+            super().__init__([msg("Có câu trả lời rồi.")])
+            self.fails = 2
+
+        def _stream(self, **kw):
+            if self.fails:
+                self.fails -= 1
+                raise anthropic.APIConnectionError(request=req)
+            return super()._stream(**kw)
+
+    fc = Flaky()
+    ov = HelperOverlay(Settings(), helper_factory=lambda: GameHelper(Settings(), client=fc))
+    retries = []
+    ov.retrying.connect(lambda n, e: retries.append(n))
+    ov.send("boss này đánh sao?")
+    t0 = time.time()
+    while ov._busy and time.time() - t0 < 10:
+        app.processEvents()
+    assert retries == [1, 2] and "Có câu trả lời rồi" in ov._bubble.label.text()
+    assert ov.helper.turns == 1                     # lượt hỏi lỗi không bị nhân đôi trong lịch sử
+    ov.close()

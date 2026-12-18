@@ -7,6 +7,7 @@ Game chạy "toàn màn hình độc quyền" (Exclusive Fullscreen) sẽ che m�
 from __future__ import annotations
 
 import threading
+import time
 
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QPoint, QRect, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication, QImage, QKeySequence, QPixmap
@@ -125,6 +126,7 @@ class Bubble(QFrame):
 class HelperOverlay(QWidget):
     chunk = Signal(str)
     finished = Signal(object, str)           # HelperReply | None, lỗi
+    retrying = Signal(int, str)              # lần thử lại, lỗi vừa gặp (mạng chập chờn: tự gửi lại câu hỏi)
 
     def __init__(self, settings, games=lambda: [], helper_factory=None):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
@@ -207,6 +209,7 @@ class HelperOverlay(QWidget):
 
         self.chunk.connect(self._on_chunk)
         self.finished.connect(self._on_finished)
+        self.retrying.connect(self._on_retrying)
         self._flush = QTimer(self); self._flush.setInterval(70); self._flush.timeout.connect(self._render_answer)
         self._welcome()
         # nạp sẵn thư viện gọi AI ở luồng nền (lần đầu mất vài giây) để câu hỏi đầu tiên trả lời nhanh
@@ -430,15 +433,33 @@ class HelperOverlay(QWidget):
         helper, game = self.helper, self.game_name
 
         def work():
-            try:
-                rep = helper.ask(text, images, game, on_text=self.chunk.emit, cancelled=lambda: self._cancel)
-                self.finished.emit(rep, "")
-            except (RuntimeError, TypeError) as e:
-                if "deleted" in str(e) or "Internal C++ object" in str(e):
+            from vietsub import helper as hp
+            attempt = 0
+            while True:                       # mạng / máy chủ lỗi tạm thời: cứ 5 giây gửi lại câu hỏi tới khi có trả lời
+                try:
+                    rep = helper.ask(text, images, game, on_text=self.chunk.emit, cancelled=lambda: self._cancel)
+                    self.finished.emit(rep, "")
                     return
-                self._emit_error(e)
-            except Exception as e:
-                self._emit_error(e)
+                except (RuntimeError, TypeError) as e:
+                    if "deleted" in str(e) or "Internal C++ object" in str(e):
+                        return
+                    err = e
+                except Exception as e:
+                    err = e
+                if self._cancel or not hp.is_transient(err):
+                    self._emit_error(err)
+                    return
+                attempt += 1
+                try:
+                    self.retrying.emit(attempt, friendly_error(err))
+                except (RuntimeError, TypeError):
+                    return
+                end = time.monotonic() + hp.RETRY_DELAY
+                while time.monotonic() < end and not self._cancel:
+                    time.sleep(0.1)
+                if self._cancel:
+                    self._emit_error(err)
+                    return
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -450,8 +471,19 @@ class HelperOverlay(QWidget):
 
     def _on_chunk(self, t: str):
         self._answer += t
-        if self._bubble and self._bubble.meta.text() == "Đang suy nghĩ…":
+        if self._bubble and self._bubble.meta.text() != "Đang trả lời…":
             self._bubble.set_meta("Đang trả lời…")
+
+    def _on_retrying(self, attempt: int, error: str):
+        from vietsub.helper import RETRY_DELAY
+        self._answer = ""                   # phần trả lời dở dang trước khi mất mạng: bỏ, chờ câu trả lời mới
+        if self._bubble is not None:
+            try:
+                self._bubble.set_text("")
+                self._bubble.set_meta(f"⚠ {error} Tự gửi lại sau {RETRY_DELAY} giây (lần {attempt})… "
+                                      "Bấm ✚ để thôi.")
+            except RuntimeError:
+                pass
 
     def _render_answer(self):
         if self._bubble is not None and self._answer:
@@ -463,7 +495,7 @@ class HelperOverlay(QWidget):
         self._busy = False
         self.btn_send.setEnabled(True); self.btn_tr.setEnabled(True)
         b = self._bubble
-        if b is None:
+        if b is None or (rep is None and self._cancel):      # đã bấm ✚: khung chat cũ đã xóa
             return
         if rep is None:
             b.set_text(self._answer + ("\n\n" if self._answer else "") + f"⚠ {error}")

@@ -101,12 +101,26 @@ class Composer:
         return self._metric("xHnm", 3, self.font.line_spacing)
 
     def unit(self) -> int:
-        """Độ dày nét chữ (theo dấu chấm)."""
+        """Độ dày nét chữ: cạnh nhỏ của dấu chấm, hoặc bề ngang thân chữ l/I nếu mảnh hơn (font có dấu chấm tròn
+        to gấp đôi nét chữ, như TalkFont của Dark Souls: tính theo chấm thì dấu nặng, móc ư lệch xa chữ)."""
+        sizes = []
         g = self.get(".")
         if g and g.ink():
             i = g.ink()
-            return max(1, min(i[2] - i[0], i[3] - i[1]))
-        return 1
+            sizes.append(min(i[2] - i[0], i[3] - i[1]))
+        for ch in "lI":                                    # bề ngang nét ở giữa thân (bỏ chân serif)
+            g = self.get(ch)
+            if g and g.ink():
+                bb = g.img.getchannel("A").getbbox()
+                a = g.img.getchannel("A")
+                y = (bb[1] + bb[3]) // 2
+                run = best = 0
+                for x in range(bb[0], bb[2]):
+                    run = run + 1 if a.getpixel((x, y)) >= 128 else 0
+                    best = max(best, run)
+                if best:
+                    sizes.append(best)
+        return max(1, min(sizes)) if sizes else 1
 
     def color(self):
         g = self.get("o") or self.get("O")
@@ -254,7 +268,7 @@ class Composer:
         ww = max(2, round(ap.img.width * hh / max(1, ap.img.height)))
         img = ap.img.resize((ww, hh), Image.LANCZOS if min(ww, hh) > 6 else Image.NEAREST)
         u = self.unit()
-        out = _paste(g, img, ink[2] - max(1, round(ww * 0.3)), top - hh + 2 * u)
+        out = _paste(g, img, ink[2] - max(1, round(ww * 0.3)), top - hh + u)
         a, b, c = out.kern
         extra = max(0, (out.ink()[2]) - ink[2])
         out.kern = (a, b + extra, c)

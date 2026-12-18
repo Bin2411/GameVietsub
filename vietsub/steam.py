@@ -350,11 +350,44 @@ def watch_paths(steam_root: Path | None, extra_libs: list[str] | None = None) ->
     """Các thư mục/file cần theo dõi để tự làm mới khi người dùng cài hoặc gỡ game."""
     if not steam_root:
         return []
-    out = [steam_root / "steamapps" / "libraryfolders.vdf"]
+    out = [steam_root / "steamapps" / "libraryfolders.vdf",
+           steam_root / "appcache" / "packageinfo.vdf"]      # đổi khi tài khoản có thêm game (mua, nhận miễn phí)
     for lib in library_folders(steam_root) + [Path(e) for e in extra_libs or []]:
         if (lib / "steamapps").is_dir():
             out.append(lib / "steamapps")
     return [p for p in out if p.exists()]
+
+
+def owned_appids(steam_root: Path | None) -> set[str]:
+    """Appid trong các gói (license) tài khoản đang đăng nhập sở hữu, đọc từ appcache/packageinfo.vdf trên máy.
+    Gồm cả DLC, công cụ, bản thử...: lọc thành game bằng owned.py. Rỗng nếu không đọc được."""
+    if not steam_root:
+        return set()
+    try:
+        data = (steam_root / "appcache" / "packageinfo.vdf").read_bytes()
+    except OSError:
+        return set()
+    magic = int.from_bytes(data[:4], "little")
+    if magic >> 8 != 0x065655:                        # "(UV\x06": packageinfo của Steam
+        return set()
+    token = (magic & 0xFF) >= 0x28                    # bản 40 trở lên có thêm 8 byte token mỗi gói
+    out: set[str] = set()
+    i = 8
+    try:
+        while i + 4 <= len(data):
+            pid = int.from_bytes(data[i:i + 4], "little")
+            if pid == 0xFFFFFFFF:
+                break
+            i += 4 + 20 + 4 + (8 if token else 0)    # id, sha1, changenumber, [token]
+            kv, i = parse_binary_kv(data, i)
+            if pid == 0:                              # gói chung của Steam (công cụ, máy chủ): không phải game đã mua
+                continue
+            for v in kv.values():
+                if isinstance(v, dict):
+                    out.update(str(a) for a in (v.get("appids") or {}).values())
+    except (ValueError, IndexError):
+        pass
+    return out
 
 
 def fetch_store_info(appid: str, timeout: float = 8.0) -> dict:
