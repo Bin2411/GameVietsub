@@ -229,3 +229,39 @@ def test_overlay_retries_on_network_error(monkeypatch):
     assert retries == [1, 2] and "Có câu trả lời rồi" in ov._bubble.label.text()
     assert ov.helper.turns == 1                     # lượt hỏi lỗi không bị nhân đôi trong lịch sử
     ov.close()
+
+
+def test_overlay_session_persists_until_end(tmp_path):
+    """Thu nhỏ / tắt app vẫn giữ cuộc trò chuyện; chỉ "Kết thúc" mới xóa."""
+    from PySide6.QtWidgets import QApplication
+    app = QApplication.instance() or QApplication([])
+    from gui.overlay import HelperOverlay
+    path = tmp_path / "session.json"
+    fc = FakeClient([msg("Đi lối bên trái."), msg("Rồi leo lên thang.")])
+    ov = HelperOverlay(Settings(), helper_factory=lambda: GameHelper(Settings(), client=fc), session_path=path)
+    ov.game_name = "Hollow Knight"
+    ov.input.setPlainText("đi đường nào?")
+    ov.send()
+    t0 = time.time()
+    while ov._busy and time.time() - t0 < 5:
+        app.processEvents()
+    ov.dismiss()                                               # thu nhỏ: phiên vẫn còn
+    assert path.is_file()
+    ov.close()
+    # mở lại app: khung chat hiện lại tin cũ, câu hỏi tiếp gửi kèm ngữ cảnh cũ
+    ov2 = HelperOverlay(Settings(), helper_factory=lambda: GameHelper(Settings(), client=fc), session_path=path)
+    texts = [ov2.msgs.itemAt(i).widget().label.text() for i in range(ov2.msgs.count() - 1)]
+    assert any("đi đường nào?" in t for t in texts) and any("Đi lối bên trái." in t for t in texts)
+    ov2.input.setPlainText("rồi sao nữa?")
+    ov2.send()
+    t0 = time.time()
+    while ov2._busy and time.time() - t0 < 5:
+        app.processEvents()
+    sent = fc.calls[-1]["messages"]
+    assert len(sent) == 3 and sent[1]["role"] == "assistant" and sent[1]["content"][0]["text"] == "Đi lối bên trái."
+    ov2.end_chat()                                             # kết thúc: xóa phiên
+    assert not path.exists() and ov2.helper.turns == 0
+    ov2.close()
+    ov3 = HelperOverlay(Settings(), session_path=path)
+    assert ov3.shown == [] and ov3.msgs.count() == 2
+    ov3.close()

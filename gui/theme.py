@@ -32,6 +32,7 @@ QSS = f"""
 QMainWindow, QDialog {{ background: {BG}; }}
 QWidget#central {{ background: {BG}; }}
 QFrame#card {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 12px; }}
+QFrame#filterPopup {{ background: {SURFACE}; border: 1px solid {BORDER}; border-radius: 10px; }}
 QFrame#header {{ background: {SURFACE}; border-bottom: 1px solid {BORDER}; }}
 QLabel {{ background: transparent; }}
 QLabel#appName {{ font-size: 15pt; font-weight: 700; }}

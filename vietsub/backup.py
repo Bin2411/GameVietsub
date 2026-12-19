@@ -50,10 +50,31 @@ class BackupManager:
         self.manifest["files"][rel] = entry
         self._save()
 
+    def backup_tail(self, path: Path, head: int = 0) -> int:
+        """Cho file lớn chỉ được NỐI THÊM dữ liệu vào cuối (gói .rmdp, .psarc...): không chép cả file, chỉ ghi lại
+        kích thước gốc (và `head` byte đầu nếu bộ ghi sửa cả mục lục ở đầu file); khôi phục = cắt file về kích thước
+        đó rồi chép lại phần đầu. Trả về kích thước gốc."""
+        rel = self._rel(path)
+        e = self.manifest["files"].get(rel)
+        if e is None:
+            e = {"existed": True, "time": time.time(), "tail_from": path.stat().st_size, "head": head}
+            if head:
+                dst = self.files_dir / (rel + ".head")
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "rb") as f:
+                    dst.write_bytes(f.read(head))
+            self.manifest["files"][rel] = e
+            self._save()
+        return e.get("tail_from", path.stat().st_size)
+
     def record_written(self, path: Path) -> None:
         rel = self._rel(path)
         if rel in self.manifest["files"]:
-            self.manifest["files"][rel]["written_sha"] = sha256(path) if path.exists() else None
+            e = self.manifest["files"][rel]
+            if "tail_from" in e:
+                e["written_size"] = path.stat().st_size
+            else:
+                e["written_sha"] = sha256(path) if path.exists() else None
             self._save()
 
     def has_backup(self) -> bool:
@@ -72,6 +93,19 @@ class BackupManager:
         kept = {}
         for rel, e in list(self.manifest["files"].items()):
             target = self.root / rel
+            if "tail_from" in e:                  # chỉ nối thêm vào cuối: cắt về kích thước gốc
+                if not target.exists() or target.stat().st_size != e.get("written_size", target.stat().st_size):
+                    log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật).")
+                    skipped += 1
+                else:
+                    with open(target, "r+b") as f:
+                        f.truncate(e["tail_from"])
+                        if e.get("head"):
+                            f.seek(0)
+                            f.write((self.files_dir / (rel + ".head")).read_bytes())
+                    ok += 1
+                del self.manifest["files"][rel]
+                continue
             written = e.get("written_sha", "missing")
             if target.exists() and written not in ("missing", None) and sha256(target) != written:
                 # File đã bị Steam cập nhật sau khi Việt hóa: không ghi đè bản mới bằng bản gốc cũ.

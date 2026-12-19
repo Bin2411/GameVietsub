@@ -46,11 +46,6 @@ PRESET_NAMES = {"chat_luong": "Chất lượng (Haiku + Opus 5.5)", "can_bang": 
 VN_CATEGORY = {k: (text, theme.VN_COLORS[k]) for k, text in (
     ("steam", "Steam có sẵn"), ("free", "Có bản miễn phí"), ("mod", "Có bản mod"), ("paid", "Chỉ bản trả phí"),
     ("none", "Chưa có"), ("unknown", "Không rõ"), ("pending", "Đang tra..."))}
-VN_FILTERS = [("Tất cả", None), ("Đã có tiếng Việt (Steam / bản miễn phí / mod)", {"steam", "free", "mod"}),
-              ("Steam có sẵn tiếng Việt", {"steam"}), ("Có bản Việt hóa miễn phí", {"free"}),
-              ("Có bản Việt hóa dạng mod", {"mod"}),
-              ("Chỉ có bản trả phí", {"paid"}), ("Chưa có Việt hóa", {"none"}),
-              ("Đã Việt hóa bằng app", "app")]
 # (nhãn, điều kiện theo số phút đã chơi)
 TIME_FILTERS = [("Tất cả", None), ("Chưa chơi", lambda g: g.playtime_min == 0),
                 ("Dưới 1 giờ", lambda g: 0 < g.playtime_min < 60),
@@ -58,6 +53,69 @@ TIME_FILTERS = [("Tất cả", None), ("Chưa chơi", lambda g: g.playtime_min =
                 ("10 - 50 giờ", lambda g: 600 <= g.playtime_min < 3000),
                 ("Trên 50 giờ", lambda g: g.playtime_min >= 3000),
                 ("Chơi trong 2 tuần qua", lambda g: g.playtime_2wks_min > 0)]
+# Ô tích trong "Lọc": cùng nhóm là HOẶC, khác nhóm là VÀ, nhóm không tích ô nào = không lọc theo nhóm đó
+INSTALL_FILTERS = [("installed", "Đã cài"), ("owned", "Chưa cài (đã mua)"), ("updating", "Đang tải / cập nhật")]
+VN_CHECKS = [("steam", "Steam có sẵn tiếng Việt"), ("free", "Có bản Việt hóa miễn phí"),
+             ("mod", "Có bản Việt hóa dạng mod"), ("paid", "Chỉ có bản trả phí"), ("none", "Chưa có Việt hóa"),
+             ("app", "Đã Việt hóa bằng app")]
+TIME_CHECKS = [(str(i), t) for i, (t, c) in enumerate(TIME_FILTERS) if c]
+FILTER_GROUPS = [("inst", "TRẠNG THÁI CÀI", INSTALL_FILTERS), ("vn", "TIẾNG VIỆT", VN_CHECKS),
+                 ("time", "THỜI GIAN CHƠI", TIME_CHECKS)]
+
+
+def install_state(g) -> str:
+    if g.source == "owned":
+        return "owned"
+    return "installed" if g.installed or g.source == "manual" else "updating"
+
+
+class FilterPopup(QFrame):
+    """Bảng "Lọc" dạng ô tích, xổ xuống dưới nút Lọc; tích/bỏ tích là lọc ngay."""
+    changed = Signal()
+    reset = Signal()
+
+    def __init__(self, parent, sort_combo: QComboBox):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("filterPopup")
+        lay = QVBoxLayout(self); lay.setContentsMargins(16, 14, 16, 12); lay.setSpacing(12)
+        cols = QHBoxLayout(); cols.setSpacing(28)
+        self.boxes: dict[tuple[str, str], tuple[QCheckBox, str]] = {}
+        for gid, title, items in FILTER_GROUPS:
+            col = QVBoxLayout(); col.setSpacing(7)
+            lb = QLabel(title); lb.setObjectName("sectionTitle"); col.addWidget(lb)
+            for key, text in items:
+                cb = QCheckBox(text); cb.setCursor(Qt.PointingHandCursor)
+                cb.toggled.connect(lambda _c: self.changed.emit())
+                col.addWidget(cb)
+                self.boxes[(gid, key)] = (cb, text)
+            col.addStretch(1)
+            cols.addLayout(col)
+        lay.addLayout(cols)
+        bottom = QHBoxLayout(); bottom.setSpacing(8)
+        sl = QLabel("SẮP XẾP"); sl.setObjectName("sectionTitle")
+        sort_combo.setParent(self); sort_combo.show()
+        bottom.addWidget(sl); bottom.addWidget(sort_combo); bottom.addStretch(1)
+        b_reset = QPushButton("↺  Bỏ lọc"); b_reset.clicked.connect(self.reset.emit)
+        b_done = QPushButton("Xong"); b_done.setObjectName("primary"); b_done.clicked.connect(self.hide)
+        bottom.addWidget(b_reset); bottom.addWidget(b_done)
+        lay.addLayout(bottom)
+
+    def selected(self) -> dict[str, set[str]]:
+        out: dict[str, set[str]] = {gid: set() for gid, _, _ in FILTER_GROUPS}
+        for (gid, key), (cb, _) in self.boxes.items():
+            if cb.isChecked():
+                out[gid].add(key)
+        return out
+
+    def set_selected(self, sel: dict) -> None:
+        for (gid, key), (cb, _) in self.boxes.items():
+            cb.blockSignals(True); cb.setChecked(key in set(sel.get(gid, ()))); cb.blockSignals(False)
+
+    def set_counts(self, counts: dict[tuple[str, str], int]) -> None:
+        for k, (cb, text) in self.boxes.items():
+            cb.setText(f"{text}   ({counts.get(k, 0)})")
+
+
 _VN_ORDER = {"steam": 0, "free": 1, "mod": 2, "paid": 3, "none": 4, "unknown": 5, "pending": 6}
 # (nhãn, khóa sắp xếp, đảo ngược)
 SORTS = [("Tên A → Z", "name", False), ("Tên Z → A", "name", True),
@@ -244,6 +302,7 @@ class MainWindow(QMainWindow):
     vn_status = Signal(str, object)    # khóa game, VNStatus (từ luồng tra cứu nền)
     vn_done = Signal(str)
     mods_found = Signal(str, object)     # khóa game, danh sách sources.ModSource
+    mods_all_done = Signal()             # tìm mod nền cho mọi game xong
     fresh_done = Signal(object, object)
     live_new = Signal(str, int)          # tên game, số câu vừa dịch khi đang chơi  # {khóa game: [freshness.Fresh]}, [freshness.Change]
     news_loaded = Signal(str, object)    # appid, danh sách tin của một game
@@ -268,6 +327,7 @@ class MainWindow(QMainWindow):
         self._mods_busy: set[str] = set()
         self._vn_running = False
         self.mods_found.connect(self._on_mods)
+        self.mods_all_done.connect(self._on_mods_all_done)
         self.owned_done.connect(self._on_owned)
         self.fresh: dict[str, list] = {}         # độ mới của các bản Việt hóa (cũ / có thể cũ / ổn)
         self.vh_notifs: list = []                # thông báo: bản Việt hóa mới / vừa cập nhật / vừa bị cũ
@@ -351,16 +411,17 @@ class MainWindow(QMainWindow):
         self.search = QLineEdit(); self.search.setObjectName("search")
         self.search.setPlaceholderText("🔍  Tìm game trong thư viện...")
         self.search.textChanged.connect(self._filter)
-        # Ô tìm kiếm + nút "Lọc" (bấm vào xổ xuống các tiêu chí). Ba ô chọn ẩn giữ trạng thái lọc.
-        self.f_vn, self.f_time, self.f_sort = QComboBox(self), QComboBox(self), QComboBox(self)
-        for combo, items in ((self.f_vn, VN_FILTERS), (self.f_time, TIME_FILTERS), (self.f_sort, SORTS)):
-            combo.addItems([t for t, _ in items]); combo.hide()
-            combo.currentIndexChanged.connect(lambda _i: self._filter())
+        # Ô tìm kiếm + nút "Lọc" (bấm vào xổ xuống bảng ô tích: trạng thái cài, tiếng Việt, thời gian chơi, sắp xếp)
+        self.f_sort = QComboBox(self)
+        self.f_sort.addItems([t for t, _ in SORTS])
+        self.f_sort.currentIndexChanged.connect(lambda _i: self._filter())
         self.btn_filter = QPushButton("⏷  Lọc"); self.btn_filter.setObjectName("filterBtn")
         self.btn_filter.setCursor(Qt.PointingHandCursor)
-        self.filter_menu = QMenu(self.btn_filter); self.filter_menu.setObjectName("filterMenu")
-        self.filter_menu.aboutToShow.connect(self._build_filter_menu)
-        self.btn_filter.setMenu(self.filter_menu)
+        self.filter_pop = FilterPopup(self, self.f_sort)
+        self.filter_pop.set_selected(self.s.library_filters or {})
+        self.filter_pop.changed.connect(self._filters_changed)
+        self.filter_pop.reset.connect(self._reset_filters)
+        self.btn_filter.clicked.connect(self._show_filters)
         srow = QHBoxLayout(); srow.setSpacing(8)
         srow.addWidget(self.search, 1); srow.addWidget(self.btn_filter)
         lib_l.addLayout(srow)
@@ -808,21 +869,9 @@ class MainWindow(QMainWindow):
 
     def _visible_games(self) -> list[Game]:
         q = self.search.text().lower().strip()
-        cats = VN_FILTERS[max(0, self.f_vn.currentIndex())][1]
-        cond = TIME_FILTERS[max(0, self.f_time.currentIndex())][1]
+        sel = self.filter_pop.selected()
         key, rev = SORTS[max(0, self.f_sort.currentIndex())][1]
-        out = []
-        for g in self.games + self.owned:
-            if q and q not in g.name.lower():
-                continue
-            if cats == "app":
-                if g.source == "owned" or not BackupManager(g.key, g.path).has_backup() and not BackupManager(g.key, g.path).snapshots():
-                    continue
-            elif cats and self._category(g) not in cats:
-                continue
-            if cond and not cond(g):
-                continue
-            out.append(g)
+        out = [g for g in self.games + self.owned if (not q or q in g.name.lower()) and self._passes(g, sel)]
         name = lambda g: g.name.casefold()
         keyf = {"name": name, "play": lambda g: g.playtime_min, "last": lambda g: g.last_played,
                 "size": lambda g: g.size_bytes, "vn": lambda g: _VN_ORDER.get(self._category(g), 9)}[key]
@@ -836,34 +885,48 @@ class MainWindow(QMainWindow):
         a, b = pairs.get(col, (0, 1))
         self.f_sort.setCurrentIndex(b if self.f_sort.currentIndex() == a else a)
 
-    def _build_filter_menu(self):
-        """Dựng lại menu "Lọc" mỗi lần mở (kèm số game của từng mục)."""
-        m = self.filter_menu
-        m.clear()
-        counts = {k: 0 for k in VN_CATEGORY}
-        for g in self.games:
-            counts[self._category(g)] += 1
-        for title, combo, items, count in (
-                ("TIẾNG VIỆT", self.f_vn, VN_FILTERS,
-                 lambda c: "" if c == "app" else str(len(self.games) if c is None else sum(counts[k] for k in c))),
-                ("THỜI GIAN CHƠI", self.f_time, TIME_FILTERS,
-                 lambda c: str(len(self.games) if c is None else sum(1 for g in self.games if c(g)))),
-                ("SẮP XẾP", self.f_sort, SORTS, lambda c: "")):
-            head = m.addAction(title); head.setEnabled(False)
-            for i, (text, cond) in enumerate(items):
-                n = count(cond)
-                act = m.addAction(f"{text}   ({n})" if n else text)
-                act.setCheckable(True); act.setChecked(combo.currentIndex() == i)
-                act.triggered.connect(lambda _c=False, cb=combo, idx=i: cb.setCurrentIndex(idx))
-            m.addSeparator()
-        reset = m.addAction("↺  Bỏ lọc")
-        reset.triggered.connect(self._reset_filters)
+    def _app_translated(self, g: Game) -> bool:
+        if g.source == "owned":
+            return False
+        bm = BackupManager(g.key, g.path)
+        return bm.has_backup() or bool(bm.snapshots())
+
+    def _filter_keys(self, g: Game) -> dict[str, set[str]]:
+        """Các ô lọc mà game này khớp, theo từng nhóm."""
+        vn = {self._category(g)}
+        if self._app_translated(g):
+            vn.add("app")
+        return {"inst": {install_state(g)}, "vn": vn,
+                "time": {k for k, _ in TIME_CHECKS if TIME_FILTERS[int(k)][1](g)}}
+
+    def _passes(self, g: Game, sel: dict[str, set[str]]) -> bool:
+        if not any(sel.values()):
+            return True
+        keys = self._filter_keys(g)
+        return all(not want or want & keys[gid] for gid, want in sel.items())
+
+    def _show_filters(self):
+        counts: dict[tuple[str, str], int] = {}
+        for g in self.games + self.owned:
+            for gid, ks in self._filter_keys(g).items():
+                for k in ks:
+                    counts[(gid, k)] = counts.get((gid, k), 0) + 1
+        self.filter_pop.set_counts(counts)
+        self.filter_pop.adjustSize()
+        p = self.btn_filter.mapToGlobal(self.btn_filter.rect().bottomRight())
+        self.filter_pop.move(p.x() - self.filter_pop.width(), p.y() + 6)
+        self.filter_pop.show()
+
+    def _filters_changed(self):
+        self.s.library_filters = {k: sorted(v) for k, v in self.filter_pop.selected().items() if v}
+        save_settings(self.s)
+        self._filter()
 
     def _reset_filters(self):
-        for c in (self.f_vn, self.f_time, self.f_sort):
-            c.blockSignals(True); c.setCurrentIndex(0); c.blockSignals(False)
+        self.filter_pop.set_selected({})
+        self.f_sort.blockSignals(True); self.f_sort.setCurrentIndex(0); self.f_sort.blockSignals(False)
         self.search.clear()
-        self._filter()
+        self._filters_changed()
 
     def _paint_row(self, row: int, g: Game):
         cat = self._category(g)
@@ -904,21 +967,14 @@ class MainWindow(QMainWindow):
         counts = {k: 0 for k in VN_CATEGORY}
         for g in self.games:
             counts[self._category(g)] += 1
-        for i, (text, cats) in enumerate(VN_FILTERS):
-            if cats == "app":
-                continue
-            n = len(self.games) if cats is None else sum(counts[c] for c in cats)
-            self.f_vn.setItemText(i, f"{text}  ({n})")
-        for i, (text, cond) in enumerate(TIME_FILTERS):
-            n = len(self.games) if cond is None else sum(1 for g in self.games if cond(g))
-            self.f_time.setItemText(i, f"{text}  ({n})")
         shown = self.list.rowCount()
-        filtered = any(c.currentIndex() for c in (self.f_vn, self.f_time)) or self.search.text()
-        n_active = sum(1 for c in (self.f_vn, self.f_time) if c.currentIndex() > 0)
+        n_active = sum(len(v) for v in self.filter_pop.selected().values())
         self.btn_filter.setText(f"⏷  Lọc  ·  {n_active}" if n_active else "⏷  Lọc")
         self.btn_filter.setProperty("active", bool(n_active))
         self.btn_filter.style().unpolish(self.btn_filter); self.btn_filter.style().polish(self.btn_filter)
-        msg = f"Hiện {shown}/{len(self.games)} game"
+        msg = f"Hiện {shown}/{len(self.games) + len(self.owned)} game"
+        if self.owned:
+            msg += f" ({len(self.owned)} chưa cài)"
         if counts["steam"] or counts["free"]:
             msg += (f"  ·  {counts['steam']} có tiếng Việt trên Steam  ·  {counts['free']} có bản miễn phí  ·  "
                     + (f"{counts['mod']} có bản mod  ·  " if counts["mod"] else "") + f"{counts['none']} chưa có")
@@ -1156,6 +1212,7 @@ class MainWindow(QMainWindow):
         self.task_end("vn")
         self.log(msg)
         self._filter()
+        self.lookup_all_mods()
 
     def _show_vn(self, g: Game | None):
         if not g:
@@ -1295,6 +1352,41 @@ class MainWindow(QMainWindow):
                 pass
 
         threading.Thread(target=work, daemon=True).start()
+
+    def lookup_all_mods(self, refresh: bool = False):
+        """Tìm bản mod Việt hóa cho mọi game chưa có tiếng Việt (chạy nền, lần lượt từng game để không dồn yêu cầu
+        tới các trang), để danh sách hiện ngay "Có bản Việt hóa dạng mod" mà không cần bấm vào từng game."""
+        if not self.s.community_lookup or getattr(self, "_mods_all_running", False):
+            return
+        games = [g for g in self.games + self.owned
+                 if (refresh or g.key not in self.mods) and g.key not in self._mods_busy
+                 and self._category(g) in ("none", "unknown", "paid")]
+        if not games:
+            return
+        self._mods_all_running = True
+        for g in games:
+            self._mods_busy.add(g.key)
+        self.task_start("mods", "Đang tìm bản mod Việt hóa cho các game", len(games))
+
+        def work():
+            try:
+                for i, g in enumerate(games, 1):
+                    try:
+                        items, _err = sources.find_sources(g.name, g.appid, refresh=refresh)
+                    except Exception:
+                        items = []
+                    self.mods_found.emit(g.key, items)
+                    self.task_progress.emit("mods", i, len(games))
+                self.mods_all_done.emit()
+            except (RuntimeError, TypeError):
+                pass  # cửa sổ đã đóng
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_mods_all_done(self):
+        self._mods_all_running = False
+        self.task_end("mods")
+        self._filter()
 
     def _on_mods(self, key: str, items):
         self._mods_busy.discard(key)

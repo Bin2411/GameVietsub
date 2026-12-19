@@ -51,6 +51,7 @@ class Settings:
     extra_library_paths: list[str] = field(default_factory=list)
     manual_games: list[dict] = field(default_factory=list)  # game thêm tay: {"name","path"}
     check_updates: bool = True   # tự kiểm tra bản mới khi mở app
+    library_filters: dict = field(default_factory=dict)   # các ô đã tích trong "Lọc" của thư viện
     show_owned: bool = True           # hiện cả game đã mua trên Steam nhưng chưa cài (owned.py)
     community_lookup: bool = True     # tra tiếng Việt chính thức trên Steam và bản Việt hóa của các nhóm
     virustotal_api_key: str = ""      # tùy chọn: tra mã băm file trên VirusTotal (chỉ gửi mã băm, không gửi file)

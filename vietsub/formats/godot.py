@@ -88,6 +88,99 @@ def read_entry(pck: Pck, e: PckEntry) -> bytes:
         return f.read(e.size)
 
 
+# ---------------- tài nguyên nén RSCC + font (.fontdata)
+def rscc_decompress(d: bytes) -> bytes | None:
+    """Tài nguyên Godot nén ("RSCC", kiểu nén 2 = zstd, chia khối)."""
+    if d[:4] != b"RSCC":
+        return None
+    mode, bs, total = struct.unpack_from("<III", d, 4)
+    if mode != 2 or bs <= 0:
+        return None
+    from compression import zstd
+    n = (total + bs - 1) // bs
+    sizes = struct.unpack_from(f"<{n}I", d, 16)
+    pos, out = 16 + 4 * n, bytearray()
+    for sz in sizes:
+        out += zstd.decompress(d[pos:pos + sz])
+        pos += sz
+    return bytes(out[:total])
+
+
+def rscc_compress(raw: bytes, bs: int = 4096) -> bytes:
+    from compression import zstd
+    blocks = [zstd.compress(raw[i:i + bs]) for i in range(0, len(raw), bs)]
+    return (b"RSCC" + struct.pack("<III", 2, bs, len(raw)) + struct.pack(f"<{len(blocks)}I", *map(len, blocks))
+            + b"".join(blocks))
+
+
+_FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+
+
+def fontdata_font(raw: bytes) -> tuple[int, int] | None:
+    """Vị trí (bắt đầu, độ dài) của file font TTF/OTF trong FontFile (thuộc tính "data", PackedByteArray = kiểu 31)."""
+    i = raw.find(b"\x1f\x00\x00\x00")
+    while i >= 0:
+        if i + 12 <= len(raw):
+            (ln,) = struct.unpack_from("<I", raw, i + 4)
+            if raw[i + 8:i + 12] in _FONT_MAGIC and i + 8 + ln <= len(raw):
+                return i + 8, ln
+        i = raw.find(b"\x1f\x00\x00\x00", i + 1)
+    return None
+
+
+def fontdata_replace(raw: bytes, font: bytes) -> bytes:
+    off, ln = fontdata_font(raw)
+    end = off + ln + ((-ln) % 4)
+    return raw[:off - 4] + struct.pack("<I", len(font)) + font + b"\0" * ((-len(font)) % 4) + raw[end:]
+
+
+def patch_vietnamese_fonts(pck: Pck, log=lambda m: None) -> list[tuple[PckEntry, bytes]]:
+    """Font chữ Latin (FontFile .fontdata) thiếu chữ Việt: thêm chữ (ttf_vi). Không thêm thì Godot mượn chữ của font
+    khác, và chữ có trong font chính (A) bị ghép với dấu của font khác (Á) nên dấu lệch chỗ."""
+    from . import ttf_vi
+    out = []
+    for e in pck.entries:
+        if not e.path.endswith(".fontdata"):
+            continue
+        d = read_entry(pck, e)
+        try:
+            raw = rscc_decompress(d) if d[:4] == b"RSCC" else d
+            loc = fontdata_font(raw) if raw else None
+            if not loc:
+                continue
+            font = raw[loc[0]:loc[0] + loc[1]]
+            if not ttf_vi.is_latin_text_font(font) or not ttf_vi.missing(font):
+                continue
+            new, added, _failed = ttf_vi.add_vietnamese(font)
+        except Exception:
+            continue
+        if added:
+            raw2 = fontdata_replace(raw, new)
+            out.append((e, rscc_compress(raw2) if d[:4] == b"RSCC" else raw2))
+            log(f"Font {e.path.rsplit('/', 1)[-1].split('.')[0]}: thêm {len(added)} chữ tiếng Việt")
+    return out
+
+
+def append_entries(path: Path, pck: Pck, patches: list[tuple[PckEntry, bytes]]) -> None:
+    """Nối dữ liệu mới vào cuối gói và sửa mục lục trỏ tới đó (gói gắn trong exe: ghi lại phần đuôi 12 byte)."""
+    with path.open("r+b") as f:
+        end = pck.data_end
+        f.seek(end)
+        tail = f.read()
+        f.seek(end)
+        for e, data in patches:
+            pos = f.tell()
+            f.write(data)
+            f.write(b"\0" * ((-f.tell()) % 16))
+            here = f.tell()
+            f.seek(e.index_pos)
+            f.write(struct.pack("<qq", pos - e.rel_base, len(data)) + hashlib.md5(data).digest())
+            f.seek(here)
+        if pck.embedded and len(tail) == 12:
+            f.write(struct.pack("<q", f.tell() - pck.start) + b"GDPC")
+        f.truncate()
+
+
 # ---------------- OptimizedTranslation
 @dataclass
 class OptTranslation:
@@ -260,21 +353,8 @@ class GodotPckHandler(Handler):
                 patches.append((e, rebuild(t, new)))
         if not patches:
             return False
-        with path.open("r+b") as f:
-            end = pck.data_end
-            f.seek(end)
-            tail = f.read()                              # phần đuôi 12 byte của gói gắn trong exe
-            f.seek(end)
-            for e, data in patches:
-                pos = f.tell()
-                f.write(data)
-                pad = (-f.tell()) % 16
-                f.write(b"\0" * pad)
-                here = f.tell()
-                f.seek(e.index_pos)
-                f.write(struct.pack("<qq", pos - e.rel_base, len(data)) + hashlib.md5(data).digest())
-                f.seek(here)
-            if pck.embedded and len(tail) == 12:
-                f.write(struct.pack("<q", f.tell() - pck.start) + b"GDPC")
-            f.truncate()
+        patches += patch_vietnamese_fonts(pck, self._log)
+        append_entries(path, pck, patches)
         return True
+
+    _log = staticmethod(lambda m: None)

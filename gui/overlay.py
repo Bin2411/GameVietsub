@@ -6,6 +6,7 @@ Game chạy "toàn màn hình độc quyền" (Exclusive Fullscreen) sẽ che m�
 """
 from __future__ import annotations
 
+import base64
 import threading
 import time
 
@@ -128,12 +129,18 @@ class HelperOverlay(QWidget):
     finished = Signal(object, str)           # HelperReply | None, lỗi
     retrying = Signal(int, str)              # lần thử lại, lỗi vừa gặp (mạng chập chờn: tự gửi lại câu hỏi)
 
-    def __init__(self, settings, games=lambda: [], helper_factory=None):
+    def __init__(self, settings, games=lambda: [], helper_factory=None, session_path=None):
         super().__init__(None, Qt.Window | Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool)
         self.s = settings
         self.games = games
         self.helper_factory = helper_factory
         self.helper = None
+        if session_path is None:
+            from vietsub.paths import data_dir
+            session_path = data_dir() / "helper_session.json"
+        self.session_path = session_path      # phiên trò chuyện lưu lại tới khi bấm "Kết thúc"
+        self.shown: list[dict] = []           # tin hiện trong khung chat (vai, chữ, dòng phụ, ảnh thu nhỏ)
+        self._saved: dict | None = None       # phiên đọc từ file, nạp vào trợ lý khi hỏi câu đầu tiên
         self.prev_hwnd = 0
         self.game_name = ""
         self.pending: list[tuple[bytes, QPixmap]] = []
@@ -161,9 +168,17 @@ class HelperOverlay(QWidget):
         self.sub = QLabel(""); self.sub.setStyleSheet(f"color: {theme.MUTED}; font-size: 8.5pt;")
         tcol = QVBoxLayout(); tcol.setSpacing(0); tcol.addWidget(self.title); tcol.addWidget(self.sub)
         head.addLayout(tcol, 1)
-        self.btn_new = self._tool("✚", "Cuộc trò chuyện mới", self.new_chat)
-        self.btn_close = self._tool("✕", f"Ẩn (Esc hoặc {HOTKEY_TEXT})", self.dismiss)
-        head.addWidget(self.btn_new); head.addWidget(self.btn_close)
+        self.btn_min = self._tool("—", f"Thu nhỏ: ẩn cửa sổ, giữ nguyên cuộc trò chuyện (Esc hoặc {HOTKEY_TEXT})",
+                                  self.dismiss)
+        self.btn_end = QPushButton("Kết thúc")
+        self.btn_end.setToolTip("Kết thúc và xóa cuộc trò chuyện này (lần sau mở là cuộc mới)")
+        self.btn_end.setCursor(Qt.PointingHandCursor); self.btn_end.setFixedHeight(26)
+        self.btn_end.setStyleSheet(f"QPushButton {{ background: transparent; border: 1px solid {theme.BORDER};"
+                                   f" border-radius: 8px; color: {theme.MUTED}; font-size: 8.5pt; padding: 0 10px;"
+                                   f" min-width: 0; }} QPushButton:hover {{ color: #ffffff; border-color: {theme.RED};"
+                                   f" background: {theme.RED}; }}")
+        self.btn_end.clicked.connect(self.end_chat)
+        head.addWidget(self.btn_end); head.addWidget(self.btn_min)
         lay.addLayout(head)
 
         # --- tin nhắn
@@ -212,8 +227,46 @@ class HelperOverlay(QWidget):
         self.retrying.connect(self._on_retrying)
         self._flush = QTimer(self); self._flush.setInterval(70); self._flush.timeout.connect(self._render_answer)
         self._welcome()
+        self._restore_session()
         # nạp sẵn thư viện gọi AI ở luồng nền (lần đầu mất vài giây) để câu hỏi đầu tiên trả lời nhanh
         threading.Thread(target=lambda: __import__("anthropic"), daemon=True).start()
+
+    # ---------------------------------------------------------------- lưu / nạp phiên
+    def _restore_session(self):
+        from vietsub.helper import load_session
+        d = load_session(self.session_path)
+        if not d:
+            return
+        self._saved = d
+        self.game_name = d.get("game", "") or self.game_name
+        if self.game_name:
+            self.sub.setText(f"Đang chơi: {self.game_name}")
+        for it in d["shown"]:
+            pms = []
+            for b64 in it.get("thumbs", []):
+                pm = QPixmap()
+                pm.loadFromData(base64.b64decode(b64))
+                pms.append(pm)
+            b = Bubble(it.get("role", "assistant"), it.get("text", ""), pms)
+            b.set_meta(it.get("meta", ""))
+            self._add(b)
+        self.shown = list(d["shown"])
+        self._add(Bubble("assistant", "_Đã mở lại cuộc trò chuyện trước. Bấm **Kết thúc** để bắt đầu cuộc mới._"))
+
+    def _remember(self, role: str, text: str, meta: str = "", pixmaps=()):
+        thumbs = []
+        for pm in pixmaps:
+            buf = QBuffer(); buf.open(QIODevice.WriteOnly)
+            pm.scaled(240, 135, Qt.KeepAspectRatio, Qt.SmoothTransformation).save(buf, "JPEG", 70)
+            thumbs.append(base64.b64encode(bytes(buf.data())).decode())
+        self.shown.append({"role": role, "text": text, "meta": meta, "thumbs": thumbs})
+
+    def _save_session(self):
+        from vietsub.helper import save_session
+        try:
+            save_session(self.session_path, self.helper, self.shown, self.game_name)
+        except (OSError, TypeError, ValueError):
+            pass
 
     def _tool(self, text, tip, fn):
         b = QPushButton(text); b.setToolTip(tip); b.setFixedSize(30, 28); b.setCursor(Qt.PointingHandCursor)
@@ -405,6 +458,10 @@ class HelperOverlay(QWidget):
                 from vietsub.helper import GameHelper
                 self.helper = GameHelper(self.s)
             self.helper.reset(self.game_name)
+            if self._saved:                                   # hỏi tiếp cuộc trò chuyện đã lưu
+                self.helper.messages = list(self._saved.get("messages") or [])
+                self.helper.spent = float(self._saved.get("spent") or 0.0)
+                self._saved = None
             return True
         except Exception as e:
             self._add(Bubble("assistant", f"⚠ Chưa kết nối được AI: {e}\n\nVào **Cài đặt** để nhập API key của Claude."))
@@ -419,7 +476,9 @@ class HelperOverlay(QWidget):
         if not self._ensure_helper():
             return
         images = [b for b, _ in self.pending]
-        self._add(Bubble("user", text if typed or shown is None else shown, [pm for _, pm in self.pending]))
+        shown_text = text if typed or shown is None else shown
+        self._add(Bubble("user", shown_text, [pm for _, pm in self.pending]))
+        self._remember("user", shown_text, pixmaps=[pm for _, pm in self.pending])
         if typed:
             self.input.clear()
         self.pending = []; self._render_pending()
@@ -481,7 +540,7 @@ class HelperOverlay(QWidget):
             try:
                 self._bubble.set_text("")
                 self._bubble.set_meta(f"⚠ {error} Tự gửi lại sau {RETRY_DELAY} giây (lần {attempt})… "
-                                      "Bấm ✚ để thôi.")
+                                      "Bấm Kết thúc để thôi.")
             except RuntimeError:
                 pass
 
@@ -495,22 +554,27 @@ class HelperOverlay(QWidget):
         self._busy = False
         self.btn_send.setEnabled(True); self.btn_tr.setEnabled(True)
         b = self._bubble
-        if b is None or (rep is None and self._cancel):      # đã bấm ✚: khung chat cũ đã xóa
+        if b is None or (rep is None and self._cancel):      # đã bấm Kết thúc: khung chat cũ đã xóa
             return
         if rep is None:
             b.set_text(self._answer + ("\n\n" if self._answer else "") + f"⚠ {error}")
             b.set_meta("")
+            self._remember("assistant", b.label.text())
         else:
             b.set_text(rep.text or self._answer or "…")
             vnd = rep.usd * 26000
             meta = f"≈ {vnd:,.0f}₫".replace(",", ".") + (f" · tra web {rep.searches} lần" if rep.searches else "")
             b.set_meta(meta)
+            self._remember("assistant", b.label.text(), meta)
             if self.helper and self.helper.turns >= 30:
-                self._add(Bubble("assistant", "Cuộc trò chuyện đã khá dài, bấm **✚** để bắt đầu cuộc mới cho "
+                self._add(Bubble("assistant", "Cuộc trò chuyện đã khá dài, bấm **Kết thúc** để bắt đầu cuộc mới cho "
                                               "nhanh và đỡ tốn hơn."))
+        self._save_session()
         sb = self.scroll.verticalScrollBar(); QTimer.singleShot(30, lambda: sb.setValue(sb.maximum()))
 
     def new_chat(self):
+        """Xóa cuộc trò chuyện (cả bản đã lưu) và bắt đầu cuộc mới."""
+        from vietsub.helper import clear_session
         if self._busy:
             self._cancel = True
         while self.msgs.count() > 1:
@@ -519,7 +583,14 @@ class HelperOverlay(QWidget):
                 it.widget().deleteLater()
         if self.helper:
             self.helper.reset(self.game_name)
+        self.shown, self._saved = [], None
+        clear_session(self.session_path)
         self._welcome()
+
+    def end_chat(self):
+        """Nút "Kết thúc": xóa phiên rồi ẩn cửa sổ (Thu nhỏ thì giữ phiên)."""
+        self.new_chat()
+        self.dismiss()
 
 
 def friendly_error(e: Exception) -> str:

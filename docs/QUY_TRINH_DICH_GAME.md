@@ -230,7 +230,7 @@ classDiagram
 | | `vietsub/common_phrases.py` | Từ điển câu phổ biến (miễn phí) |
 | | `vietsub/tm.py` | Bộ nhớ dịch (dịch rồi không trả tiền lại) |
 | | `vietsub/cost.py` | Ước tính token / chi phí, `Budget` (trần tiền) |
-| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch |
+| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch. `backup_tail(path, head=N)`: file lớn chỉ được nối thêm (gói `.rmdp`, `.psarc`) – lưu kích thước gốc và N byte đầu (mục lục), khôi phục = cắt file + chép lại phần đầu. Bộ ghi có `manages_backup = True` tự sao lưu (pipeline không chép cả file đích) |
 | | `vietsub/runtime.py` | Chế độ không sửa file game (BepInEx + XUnity) |
 | | `vietsub/fonts.py` | Kiểm tra / thay font TTF/OTF |
 | | `vietsub/safety.py` | Kiểm tra link/file Việt hóa tải về |
@@ -239,13 +239,19 @@ classDiagram
 | | `formats/renpy.py`, `rpgmaker.py` | Ren'Py, RPG Maker |
 | | `formats/unity.py`, `addressables.py` | Unity: TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables |
 | | `vi_fonts.py`, `data/fonts/` | Font tiếng Việt dùng chung (Noto Sans / Noto Serif, SIL OFL 1.1, kèm `OFL.txt`): font dự phòng cho engine đọc TTF, hoặc vẽ chữ khi không ghép được dấu từ font của game |
+| | `formats/northlight.py`, `binfnt.py` | Northlight (Remedy: Control): chỉ mục `.bin` + gói `.rmdp`, `string_table.bin` của gói tiếng Anh; ghi = nối vào cuối gói + sửa vị trí/kích thước/CRC32 trong `.bin`. Font SDF `.binfnt` (atlas R16F): ghép dấu (vẽ từ font TTF đủ chữ Việt, lấy phần chênh lệch chữ có dấu − chữ gốc) vào chữ gốc của atlas, nới cao atlas. Font TTF/OTF của giao diện HTML (Coherent GT) thiếu chữ Việt → thay bằng font cùng gói có đủ chữ Việt, giữ tên họ cũ |
+| | `formats/psarc.py`, `naughtydog.py` | PSARC nén Oodle (gọi `oo2core_*_win64.dll` có sẵn của game), ghép tên ↔ mục theo MD5 tên. Naughty Dog (TLOU Part I): `text2/eng.{common,subtitles,subtitles-systemic}`; mục lục không còn chỗ nên dải khối mượn của bảng chữ ngôn ngữ lớn nhất (tiếng Thái), bảng đó trỏ về tiếng Anh gốc |
+| | `formats/frostbite.py`, `ttf_vi.py` | Frostbite đời mới (Dead Space 2023): `Data/layout.toc` (DbObject, `installChunks` + `persistentIndex` → thư mục cas), mục lục nhị phân `.toc` ký số `00 D1 CE 01` (nội dung từ 0x22C, tên bundle mã Huffman, bundle nằm ngay trong toc: danh sách cas id/vị trí/cỡ), bản kê bundle (SHA1 của dữ liệu nén, cỡ gốc res), khối cas zstd (`compression.zstd` của Python 3.14). Chữ: res bảng chữ trong `loctext/en.toc` (mục mã câu → số thứ tự, câu UTF-8). Ghi = nén zstd, nối vào cuối đúng file cas mục đang trỏ + bản kê mới, sửa vị trí/cỡ trong toc (toc giữ nguyên cỡ, không đổi cas id; game không kiểm chữ ký). Font: res TTF thô (kiểu `0x063994C5`) trong bundle có "font" → `ttf_vi.add_vietnamese` |
+| | `formats/ttf_vi.py` | Thêm chữ Việt vào font TTF/OTF giữ nét gốc (dùng `swf_font.Builder` với `overlap=True`: ơ ư = o/u + móc cắt từ Noto, đ Đ = d/D + gạch theo độ dày nét, Đ dùng Ð nếu có). CFF đổi sang glyf. Chỉ font Latin (`is_latin_text_font`) |
+| | `formats/re_msg.py` | RE Engine: file chữ GMSG (vùng chữ mã hóa XOR), gói KPKA bản 4 (nhận file chữ theo dấu hiệu `GMSG`). Hiện dùng để nhận ra bản Việt hóa đã cài (natives/ hoặc gói patch) |
+| | `formats/air_xml.py`, `swf_font.py` | Adobe AIR / Flash: bảng dịch XML nhiều ngôn ngữ `*translation*.xml` cạnh `.swf` (ghi vào thẻ ENGLISH/English/General); thêm chữ Việt dạng nét vector vào font nhúng DefineFont2/3 của `.swf` (chạy ở `finalize`). `air_sign.py`: gói có `META-INF/signatures.xml` thì sửa file xong phải ký lại (runtime báo "invalid license" rồi thoát): tính lại SHA-256 từng file + Manifest (c14n), ký RSA-SHA256 bằng khóa tự ký của app (`air_signing_key.json` trong thư mục dữ liệu), bỏ dấu thời gian xades. Gói có giấy phép HARMAN (`META-INF/AIR/license.txt`, `air_sign.program_locked`): giấy phép khóa nội dung file `.swf` chính (sửa `.swf` dù đã ký lại vẫn báo lỗi), file XML thì sửa được → không thêm chữ vào font, bản dịch ghi **không dấu**. Đã thử (12/2026, Rusty Lake Paradise): ký lại gói gốc → chạy; sửa XML + ký lại → chạy; sửa `.swf` + ký lại → "invalid license". Chọn English thì game Rusty Lake dùng chữ tiếng Anh viết sẵn trong `.swf`, chỉ đọc XML cho ngôn ngữ khác → bản dịch ghi thêm vào cột ngôn ngữ chữ Latin ít dùng (`SLOT_TAGS`: Danish trước), người chơi chọn "Dansk" |
 | | `formats/unity_tmp.py` | Unity TextMeshPro: thêm font động có chữ Việt làm dự phòng cho font TMP thiếu (chạy ở `finalize` của bộ ghi Unity) |
 | | `formats/fs_font.py` | Font FromSoftware (Dark Souls): CCM bản DS1 + TPF (DDS DXT5), thêm chữ có dấu |
 | | `formats/sjson_text.py` | Supergiant (Hades, Hades II, Pyre, Transistor): `Content/Game/Text/en/*.en.sjson`, font theo `Fonts.sjson` |
 | | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py`, `ue_hash.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 (đọc + ghi container vá; CityHash64, BLAKE3) |
 | | `formats/larian.py` | Baldur's Gate 3 / DOS2 (LSPK) |
 | | `formats/fromsoft.py` | FromSoftware (chỉ khi đã có Mod Engine) |
-| | `formats/godot.py` | Godot `.pck` (`.translation`) |
+| | `formats/godot.py` | Godot `.pck` (`.translation`). Font Latin `.fontdata` (FontFile, nén RSCC/zstd) thiếu chữ Việt được thêm chữ (`ttf_vi`) khi ghi: không thêm thì Godot mượn chữ font khác và ghép "A" của font chính với dấu của font khác → dấu lệch (Buckshot Roulette: "THOÁT"). Font chấm điểm: gạch Đ/đ dựng từ chấm của chính font |
 | | `formats/w3strings.py` | The Witcher 3 |
 | | `formats/sms_wad.py` | Santa Monica Studio `.wad` (God of War): MSGS_TXT, dựng lại wad, khớp bản Việt có sẵn theo file thoại |
 | | `formats/smf_font.py` | Font SMF3 (distance field) của engine đó: đọc/ghi, ghép chữ tiếng Việt, nới atlas; ghi kèm khi ghi wad |
@@ -530,7 +536,12 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **FromSoftware** | Chung (khi có Mod Engine hoặc dữ liệu đã giải nén) | `.msgbnd.dcx` (DCX zlib > BND4/BND3 > FMG bản 2/1) trong `mods/msg/engus` hoặc `msg/ENGLISH` | Ghi vào thư mục mod / sửa gói chữ rời tại chỗ (sao lưu). Font `font/english/*.ccm.dcx` + `.tpf.dcx` (`fs_font.py`): thêm 102 chữ có dấu, đặt vào chỗ trống của trang ảnh (chỉ nén lại DXT5 dải có chữ mới), hết chỗ thì thêm trang ảnh mới; chữ hoa có dấu chồng được ép thấp phần trên cho vừa dòng (CCM không có độ dời dọc) | Sekiro; Dark Souls Remastered (3): BND3 + FMG bản 1 đọc/ghi trùng từng byte trên bản fr gốc; CCM/TPF gốc đọc/ghi trùng từng byte, font ghép kiểm tra bằng ảnh |
 | **Santa Monica Studio** – `.wad` (`r_lang_<mã>.wad`, mục `MSGS_TXT`) | Chung cho họ (God of War 2018; Ragnarök cùng engine, chưa thử) | Văn bản `*mã*\nlời`; phụ đề có dòng `[[S:...]]` | Sửa `r_lang_en.wad` tại chỗ (sao lưu), dựng lại wad + autopad; thêm 116 chữ có dấu vào 3 font SMF3 (GodOfWar, Copperplate, Sony; bỏ font Icons), atlas 1024×512 → 1024×1024; 47 cặp mã thay thế để game tự viết hoa đúng. Font: đã thử trong game (mức 4) | God of War (3): 28.075 câu, 23.326 lấy lại từ bản Việt hóa có sẵn (khớp phụ đề theo file thoại) |
 | **Supergiant** – `.sjson` (`Content/Game/Text/<mã>/*.<mã>.sjson`) | Chung cho họ (Hades II; Hades, Pyre, Transistor cùng định dạng, chưa thử) | Mục `{ Id DisplayName Description }` trong mảng `Texts`; câu thoại có `Speaker` (dùng làm ngữ cảnh) | Sửa file `en` tại chỗ (sao lưu), chỉ thay phần chữ của chuỗi; thêm chữ có dấu vào các font `default` trong `Fonts.sjson` (SpriteFont kiểu Supergiant: không có type reader, texture Alpha8, thêm 1 số nguyên sau khoảng cách chữ) | Hades II (5): ghi thử "Việt …" ra chữ trong game (menu "Việt Thoát"); 39.604 trường (bản fr còn gốc), ghi lại 181 file khớp từng mã câu; 49 font đọc/ghi trùng từng byte. Máy thử đã có bản Việt hóa sửa thẳng file `en`: app chỉ dịch 5.519 câu còn tiếng Anh (khi file đã bị sửa, câu có dấu kiểu Latin-1 như "Thoát" cũng coi là tiếng Việt) |
-| RE Engine, Northlight, Frostbite, Sony khác (TLOU), 4A, Isaac | — | Định dạng riêng / mã hóa | — | 0 câu |
+| **Adobe AIR / Flash** – `*translation*.xml` + `.swf` | Chung cho họ (Rusty Lake: Paradise, Hotel, Cube Escape, White Door…) | `<TRANSLATION name><ENGLISH>…` (thẻ tiếng Anh tùy game: ENGLISH/English/General; `\n` là xuống dòng) | Sửa XML tại chỗ (sao lưu), chỉ thay ô tiếng Anh. Font (`swf_font.py`): font nhúng Latin (đủ A-Z a-z, bỏ font Trung/Nhật/Hàn) thiếu chữ có dấu thì dựng thêm: chữ gốc của font + dấu lấy từ à á â ã ă của font (khoảng cách đo trên à), dấu hỏi/nặng và ơ ư đ thiếu thì lấy Noto co theo chiều cao chữ x; chen vào bảng mã tăng dần và sửa chỉ số ở DefineText/DefineFontAlignZones. Game đã có cột Vietnamese có chữ (Hotel, Cube Escape, White Door) → cờ "vi", không dịch | Rusty Lake Paradise (3): 347 câu, ghi thử "Việt …"; thêm chữ vào 3 font Alegreya/Goudy/Neucha, ảnh dựng nét kiểm tra đủ dấu. Mr. Rabbit Magic Show: bảng ở `swfs/translate_xml_*.xml`, thẻ `Master`, có sẵn tiếng Việt |
+| **Northlight** – `.rmdp` + `.bin` | Chung cho họ (Control; Alan Wake 2 cùng engine, chưa thử) | `data/locale/en/string_table.bin` (khóa ASCII + UTF-16, phụ đề có mốc `[0.24-2.33]`) | Nối vào cuối `.rmdp`, sửa mục trong `.bin` (CRC32); 4 font `customer_facing*.binfnt` thêm 131 chữ (atlas 960×928 → 960×2120); font menu Akzidenz/Avant Garde/Interstate thay bằng AktivGrotesk của game | Control (3): 14.343 câu, ghi thử "Việt …", ảnh dựng từ atlas kiểm tra đủ dấu |
+| **Naughty Dog** – `.psarc` (Oodle) | Chung cho họ (TLOU Part I; Part II, Uncharted cùng kiểu, chưa thử) | `text2/eng.*` (băm u64 → UTF-8) | Nén Oodle bằng thư viện của game, nối cuối gói, mượn dải khối của bảng chữ tiếng Thái (tiếng Thái tạm hiện tiếng Anh); thêm chữ Việt vào DINPro, HelveticaNeueBold, KaushanScript, svg | TLOU Part I (3): 58.769 câu (32.029 khác nhau), ghi thử "Việt …" |
+| **RE Engine** – `.msg.<bản>`, `.pak` KPKA | Nhận diện | GMSG trong `natives/` hoặc gói patch | Chưa ghi | RE2, PRAGMATA: đã có bản Việt hóa cài sẵn → cờ "vi", không sửa |
+| **Frostbite** – `.toc` nhị phân + `cas` (zstd) | Chung cho họ (Dead Space 2023; game Frostbite đời mới khác cùng bố cục, nén Oodle thì chưa đọc được) | Res `.../localization/...` trong `Data/Win32/loctext/en.toc` | Nối dữ liệu nén zstd + bản kê bundle mới vào cuối cas đang dùng, sửa vị trí/cỡ trong toc; 6 font TTF giao diện (Jura, TT Supermolot Neue, Russell Square, Unitology) thêm 94–103 chữ có dấu | Dead Space 2023 (3): 10.678 câu (8.041 cần dịch), đọc/đóng gói lại trùng từng byte; ghi thử "Việt …" lên game thật (sao lưu `1693980`), chờ thử trong game |
+| 4A, Isaac | — | Định dạng riêng | — | 0 câu |
 
 IoStore (UE5): game nạp container `*_P` sau container gốc nên package cùng mã chunk trong gói vá được dùng thay. App
 chép package gốc, thay FString ô tiếng Anh, sửa `CookedSerialSize`/`Offset` trong export map (thuộc tính
@@ -565,12 +576,17 @@ Hai bài học khi thử trong game (PUKEY, 12/2026):
    BmFont Stardew đang dùng nét mảnh của font hội thoại (chữ gốc SpriteText là nét đậm); dấu nặng ở font to của
    Terraria hơi xa chữ.
 6. Phần dịch: chuỗi bị game ghép từ nhiều mảnh (ví dụ "Day 19 of Spring") cần dịch theo ngữ cảnh ghép.
-7. Nhóm 0 câu: RE Engine, sau đó các engine khó. Bỏ qua Isaac: nhà phát triển yêu cầu không công bố cách mở gói
+7. Frostbite (Dead Space 2023) đã đọc/ghi được (Mục 11): game coi như không kiểm chữ ký toc (Frosty Mod Manager cũng sửa toc tại chỗ), không cần `-dataPath`; còn
+   chờ thử trong game. Game Frostbite nén Oodle (không có `oo2core` trong thư mục game) chưa đọc được. Nhóm 0 câu:
+   bộ ghi RE Engine (gói patch KPKA không mã hóa, mã băm murmur3 tên file). Bỏ qua Isaac: nhà phát triển yêu cầu không công bố cách mở gói
    `.a` (resources/packed/readme.txt), mà repo của app là công khai.
 8. Dark Souls Remastered: game chỉ vẽ mã có sẵn trong font gốc và lấy ảnh chữ ở ô cũ (chỉ đọc khoảng cách chữ từ
    CCM): thêm mã mới thì bị bỏ qua, đổi vị trí ảnh thì vẫn ra hình cũ. Cách làm: chữ Việt font thiếu đổi sang mã ký hiệu
    chữ game không dùng (bảng `font/english/gamevietsub-vi-map.json`), vẽ đè chữ Việt đúng ô ảnh của mã đó (chọn ô đủ
-   rộng). Chờ thử lại trong game.
+   rộng). Thử trong game (12/2026): chữ vẽ vào font/english vẫn không hiện, mã thay ra đúng hình gốc của
+   **font/japanese**: DSR vẽ chữ tiếng Anh bằng font/japanese. Vì vậy app vẽ vào font của **mọi** thư mục
+   `font/<ngôn ngữ>`, mã thay phải có trong mọi font và không có trong chữ của **mọi** ngôn ngữ (msg/*), chữ font nào đó
+   có sẵn (À, é…) cũng được chép sang ô mã thay. Bảng `fonts` trong file map ghi theo đường dẫn `japanese/DSFont24.ccm.dcx`.
    Bản Việt hóa có sẵn trên máy thử dùng cách khác: thay chữ có dấu bằng ký tự có sẵn trong font gốc (≡ ∵ Я 㜁 ①…)
    rồi vẽ lại hình các ký tự đó; app nhận ra kiểu này (ký tự lạ kẹp giữa chữ Latin trong một từ) và coi là đã dịch.
 

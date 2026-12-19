@@ -241,6 +241,18 @@ def loose_msg_files(root: Path) -> list[Path]:
     return out
 
 
+def all_msg_files(root: Path) -> list[Path]:
+    """Gói chữ rời của mọi ngôn ngữ (msg/<ngôn ngữ>/*.msgbnd.dcx)."""
+    out = []
+    for base in (Path(root), Path(root) / "Game"):
+        d = base / "msg"
+        if d.is_dir():
+            for sub in sorted(d.iterdir()):
+                if sub.is_dir():
+                    out += sorted(sub.glob("*.msgbnd.dcx"))
+    return out
+
+
 # ------------------------------------------------------------------ bộ đọc/ghi
 class FmgBundleHandler(Handler):
     name = "fromsoft-msgbnd"
@@ -294,7 +306,7 @@ class FmgBundleHandler(Handler):
             from .fs_font import load_remap
 
             def texts():
-                for p in loose_msg_files(self.font_root):
+                for p in all_msg_files(self.font_root):
                     for f in bnd_read(dcx_read(p.read_bytes())[1]):
                         yield from (t for t in fmg_read(f["data"]).values() if t)
             try:

@@ -20,10 +20,13 @@ def test_window_builds(tmp_path):
     w.toast("xin chào", "ok")
     w.steps.set_state(0, 1)
     w.bar.animate_to(3, 10)
-    for c in (w.f_vn, w.f_time, w.f_sort):          # mọi mục lọc / sắp xếp chạy không lỗi
-        for i in range(c.count()):
-            c.setCurrentIndex(i)
+    for i in range(w.f_sort.count()):               # mọi cách sắp xếp / ô lọc chạy không lỗi
+        w.f_sort.setCurrentIndex(i)
+    w._show_filters()
+    for cb, _ in w.filter_pop.boxes.values():
+        cb.setChecked(True)
     w._reset_filters()
+    w.filter_pop.hide()
     w.close()
 
 
@@ -38,27 +41,34 @@ def test_filter_and_sort(tmp_path):
     w.games = [Game(name="beta", path=tmp_path / "b", playtime_min=30),
                Game(name="Alpha", path=tmp_path / "a", playtime_min=0),
                Game(name="Gamma", path=tmp_path / "c", playtime_min=4000, playtime_2wks_min=60)]
-    cats = {"beta": "steam", "Alpha": "none", "Gamma": "free"}
+    w.owned = [Game(name="Delta", path=tmp_path / "d", appid="9", source="owned", installed=False)]
+    w.filter_pop.set_selected({})
+    cats = {"beta": "steam", "Alpha": "none", "Gamma": "free", "Delta": "none"}
+    box = lambda g, k: w.filter_pop.boxes[(g, k)][0]
     w._category = lambda g: cats[g.name]
     names = lambda: [x.name for x in w._visible_games()]
-    assert names() == ["Alpha", "beta", "Gamma"]                     # A → Z, không phân biệt hoa thường
+    assert names() == ["Alpha", "beta", "Delta", "Gamma"]            # A → Z, không phân biệt hoa thường
+    box("inst", "installed").setChecked(True)
+    assert names() == ["Alpha", "beta", "Gamma"]                     # chỉ game đã cài
+    box("inst", "installed").setChecked(False); box("inst", "owned").setChecked(True)
+    assert names() == ["Delta"]                                      # chỉ game chưa cài
+    box("inst", "owned").setChecked(False)
     w.f_sort.setCurrentIndex(2)
-    assert names() == ["Gamma", "beta", "Alpha"]                     # chơi nhiều nhất
-    w.f_vn.setCurrentIndex(1)
-    assert names() == ["Gamma", "beta"]                              # đã có tiếng Việt
-    w.f_time.setCurrentIndex(5)
-    assert names() == ["Gamma"]                                      # trên 50 giờ
+    assert names()[:3] == ["Gamma", "beta", "Alpha"]                 # chơi nhiều nhất
+    box("vn", "steam").setChecked(True); box("vn", "free").setChecked(True)
+    assert names() == ["Gamma", "beta"]                              # cùng nhóm: HOẶC
+    box("time", "5").setChecked(True)
+    assert names() == ["Gamma"]                                      # khác nhóm: VÀ (trên 50 giờ)
     assert w.list.rowCount() == 1 and w.list.item(0, 3).text() == "66,7 giờ"
+    assert "Lọc  ·  3" in w.btn_filter.text() and w.s.library_filters["vn"] == ["free", "steam"]
     w._header_sort(0)
     assert w.f_sort.currentIndex() == 0
-    w._build_filter_menu()                                           # menu "Lọc": chọn mục là lọc ngay
-    acts = {a.text().split("   ")[0]: a for a in w.filter_menu.actions() if a.text()}
-    assert acts["TIẾNG VIỆT"].isEnabled() is False
-    acts["Chưa có Việt hóa"].trigger()
-    assert w.f_vn.currentIndex() == 6 and "Lọc  ·  2" in w.btn_filter.text()
+    w._show_filters()
+    assert w.filter_pop.boxes[("inst", "owned")][0].text().endswith("(1)")
     assert not w.list.verticalHeader().isHidden()                    # có số thứ tự
     w._reset_filters()
-    assert w.list.rowCount() == 3
+    assert w.list.rowCount() == 4 and w.s.library_filters == {}
+    w.filter_pop.hide()
     w.close()
 
 

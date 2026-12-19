@@ -306,6 +306,13 @@ def add_vietnamese_ccm(ccm_b: bytes, tpf_b: bytes, chars=None,
     made, failed, _bad = build_missing(font, chars or VIETNAMESE)
     if remap is not None:
         made = {ch: g for ch, g in made.items() if ord(ch) in c.codes or ch in remap}
+        from .vifont import Glyph
+        for ch in remap:                             # font này có sẵn chữ (vd. À) nhưng chữ của game dùng mã thay:
+            if ch not in made and ord(ch) in c.codes:    # chép chữ có sẵn sang ô của mã thay
+                og = c.glyphs[c.codes[ord(ch)]]
+                x, y = round(og.u1 * c.tex_w), round(og.v1 * c.tex_h)
+                w, h = round((og.u2 - og.u1) * c.tex_w), round((og.v2 - og.v1) * c.tex_h)
+                made[ch] = Glyph(images[og.tex].crop((x, y, x + w, y + h)), 0, 0, (og.pre, w, og.advance - og.pre - w))
     else:
         made = {ch: g for ch, g in made.items() if ord(ch) not in c.codes}
     if not made:
@@ -322,7 +329,7 @@ def add_vietnamese_ccm(ccm_b: bytes, tpf_b: bytes, chars=None,
     placed = []
     if remap is not None:                            # vẽ đè đúng ô ảnh có sẵn của mã (game không đọc vị trí ảnh mới)
         for ch, g in made.items():
-            code = ord(ch) if ord(ch) in c.codes else ord(remap[ch])
+            code = ord(remap[ch]) if ch in remap else ord(ch)     # chữ của game đã đổi sang mã thay: vẽ vào đó
             old = c.glyphs[c.codes[code]]
             bx, by = round(old.u1 * c.tex_w), round(old.v1 * c.tex_h)
             bw, bh = round((old.u2 - old.u1) * c.tex_w), round((old.v2 - old.v1) * c.tex_h)
@@ -382,10 +389,14 @@ def add_vietnamese_ccm(ccm_b: bytes, tpf_b: bytes, chars=None,
 
 
 def font_pairs(root: Path) -> list[tuple[Path, Path]]:
-    """Cặp (ccm, tpf) của font tiếng Anh: font/english/*.ccm.dcx (+ .tpf.dcx cùng tên)."""
-    d = Path(root) / "font" / "english"
+    """Cặp (ccm, tpf) của mọi thư mục font/<ngôn ngữ>/*.ccm.dcx (+ .tpf.dcx cùng tên), font/english trước.
+    Phải vẽ vào font của mọi ngôn ngữ: Dark Souls Remastered chạy chữ tiếng Anh vẫn vẽ bằng font/japanese (thử trong
+    game: chữ vẽ vào font/english không hiện, mã thay hiện đúng hình gốc của font/japanese)."""
+    base = Path(root) / "font"
+    dirs = sorted((d for d in base.iterdir() if d.is_dir()),
+                  key=lambda d: (d.name.lower() != "english", d.name.lower())) if base.is_dir() else []
     out = []
-    if d.is_dir():
+    for d in dirs:
         for ccm in sorted(d.glob("*.ccm.dcx")):
             tpf = ccm.with_name(ccm.name.replace(".ccm.dcx", ".tpf.dcx"))
             if tpf.exists():
@@ -393,12 +404,17 @@ def font_pairs(root: Path) -> list[tuple[Path, Path]]:
     return out
 
 
+def _font_key(root: Path, ccm: Path) -> str:
+    return ccm.relative_to(Path(root) / "font").as_posix()
+
+
 MAP_FILE = "gamevietsub-vi-map.json"
 
 
 def load_remap(root: Path, used_texts) -> dict[str, str]:
     """Bảng chữ Việt -> mã thay cho font của game: đọc lại bảng đã dùng (font đã vẽ), chưa có thì lập mới.
-    used_texts: mọi chữ hiện có trong file chữ của game (để không lấy mã game đang dùng, kể cả bản dịch khác)."""
+    used_texts: mọi chữ hiện có trong file chữ của game, mọi ngôn ngữ (font của mọi ngôn ngữ đều bị vẽ đè, nên mã thay
+    không được có trong chữ của ngôn ngữ nào; kể cả bản dịch khác)."""
     import json
     f = Path(root) / "font" / "english" / MAP_FILE
     if f.exists():
@@ -422,7 +438,8 @@ def patch_fonts(root: Path, backup, log=lambda m: None, remap: dict[str, str] | 
     n = 0
     for ccm_p, tpf_p in font_pairs(root):
         try:
-            if done.get(ccm_p.name) == _sha(ccm_p):          # font đã vẽ theo bảng này
+            key = _font_key(root, ccm_p)
+            if done.get(key) == _sha(ccm_p):                  # font đã vẽ theo bảng này
                 continue
             ch, cdata = dcx_read(ccm_p.read_bytes())
             th, tdata = dcx_read(tpf_p.read_bytes())
@@ -435,9 +452,9 @@ def patch_fonts(root: Path, backup, log=lambda m: None, remap: dict[str, str] | 
             tpf_p.write_bytes(dcx_write(th, new_t))
             for p in (ccm_p, tpf_p):
                 backup.record_written(p)
-            done[ccm_p.name] = _sha(ccm_p)
+            done[key] = _sha(ccm_p)
             n += 1
-            log(f"Font {ccm_p.name.split('.')[0]}: thêm {added} chữ tiếng Việt"
+            log(f"Font {key.split('.')[0]}: thêm {added} chữ tiếng Việt"
                 + (f", chưa dựng được: {''.join(failed)}" if failed else ""))
         except Exception as e:                  # font lạ: bỏ qua, chữ vẫn hiện nhưng có thể thiếu dấu
             log(f"Không thêm được chữ có dấu vào font {ccm_p.name}: {e}")

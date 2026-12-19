@@ -185,3 +185,46 @@ def test_handler_writes_remapped_text_and_font(tmp_path):
     assert text == "".join(m.get(ch, ch) for ch in "Bình Estus Việt") and m["ệ"] in text and (d / ff.MAP_FILE).exists()
     h2 = FmgBundleHandler(tmp_path)
     assert h2._remap() == m and h2.finalize(B()) == 0          # lần sau dùng lại bảng, font đã vẽ thì bỏ qua
+
+
+def test_remap_patches_every_language_folder_and_skips_codes_used_anywhere(tmp_path):
+    """Dark Souls Remastered vẽ chữ tiếng Anh bằng font/japanese: phải vẽ chữ Việt vào font của mọi thư mục ngôn
+    ngữ, mã thay không được có trong chữ của ngôn ngữ nào, chữ font có sẵn (vd. À) cũng chép sang ô mã thay."""
+    from tests.test_fromsoft import make_bnd3, make_fmg1
+    from vietsub.formats.fromsoft import FmgBundleHandler, dcx_write
+
+    head = bytearray(0x4C)
+    head[:4], head[0x28:0x2C] = b"DCX\0", b"DFLT"
+    ccm, tpf, syms = _with_symbols()
+    for lang in ("english", "japanese"):
+        d = tmp_path / "font" / lang
+        d.mkdir(parents=True)
+        (d / "F.ccm.dcx").write_bytes(dcx_write(bytes(head), ccm))
+        (d / "F.tpf.dcx").write_bytes(dcx_write(bytes(head), tpf))
+    for lang, text in (("ENGLISH", "Estus Flask"), ("JAPANESE", chr(syms[1]) * 3)):
+        m_dir = tmp_path / "msg" / lang
+        m_dir.mkdir(parents=True)
+        (m_dir / "item.msgbnd.dcx").write_bytes(
+            dcx_write(bytes(head), make_bnd3([(10, "N:\\item.fmg", make_fmg1({1: text}))])))
+
+    class B:
+        def backup(self, p):
+            pass
+
+        def record_written(self, p):
+            pass
+
+    assert [p.parent.name for p, _ in ff.font_pairs(tmp_path)] == ["english", "japanese"]
+    h = FmgBundleHandler(tmp_path)
+    m = h._remap()
+    assert chr(syms[1]) not in m.values()                     # mã chữ tiếng Nhật đang dùng: không lấy
+    assert h.finalize(B()) == 2
+    for lang in ("english", "japanese"):
+        c = ff.ccm_read(dcx_read((tmp_path / "font" / lang / "F.ccm.dcx").read_bytes())[1])
+        t = ff.tpf_read(dcx_read((tmp_path / "font" / lang / "F.tpf.dcx").read_bytes())[1])[1]
+        g = c.glyphs[c.codes[ord(m["ệ"])]]
+        box = (round(g.u1 * 256), round(g.v1 * 256), round(g.u2 * 256), round(g.v2 * 256))
+        assert ff.dds_image(t[0].data).crop(box).getchannel("A").getbbox()
+    import json
+    assert set(json.loads((tmp_path / "font" / "english" / ff.MAP_FILE).read_text("utf-8"))["fonts"]) == {
+        "english/F.ccm.dcx", "japanese/F.ccm.dcx"}

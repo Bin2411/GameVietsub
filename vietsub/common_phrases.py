@@ -19,7 +19,7 @@ PHRASES: dict[str, str] = {
     "quit to main menu": "Về menu chính", "return to main menu": "Về menu chính",
     "quit to desktop": "Thoát ra màn hình chính", "exit to desktop": "Thoát ra màn hình chính",
     "main menu": "Menu chính", "menu": "Menu", "pause": "Tạm dừng", "paused": "Đang tạm dừng",
-    "options": "Tùy chọn", "settings": "Cài đặt", "credits": "Danh sách thực hiện", "extras": "Nội dung thêm",
+    "options": "Tùy chọn", "settings": "Cài đặt", "credits": "Đội ngũ thực hiện", "extras": "Nội dung thêm",
     "achievements": "Thành tựu", "help": "Trợ giúp", "tutorial": "Hướng dẫn", "how to play": "Cách chơi",
     "restart": "Chơi lại", "restart level": "Chơi lại màn", "retry": "Thử lại", "try again": "Thử lại",
     "select level": "Chọn màn", "level select": "Chọn màn", "chapter select": "Chọn chương",

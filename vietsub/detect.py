@@ -10,6 +10,7 @@ from collections import Counter
 from .formats import (addressables, dotnet_res, fromsoft, godot, klei, larian, sjson_text, sms_wad, ue_iostore,
                       ue_pak, w3strings, xnb)
 from .formats import unity as unity_mod
+from .formats import air_xml, frostbite, naughtydog, northlight, re_msg
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
 from . import profiles
@@ -129,6 +130,35 @@ def _detect(root: Path) -> EngineInfo:
         info.targets += [t for t in _loose_text_targets(game, info=info) if t.path.suffix != ".rpy"]
         return info
 
+    # ---------------- Adobe AIR / Flash: bảng dịch XML nhiều ngôn ngữ cạnh file .swf (họ game Rusty Lake)
+    if any(n.endswith(".swf") for n in names):
+        xmls = air_xml.translation_files(root)
+        if xmls:
+            info = EngineInfo("Adobe AIR (Flash)", root)
+            from .formats.base import read_text
+            if any(air_xml.has_vietnamese(read_text(p).text) for p in xmls):
+                info.flags.add("vi")
+                info.notes.append("Game đã có sẵn tiếng Việt chính thức (cột Vietnamese trong bảng dịch): chọn "
+                                  "tiếng Việt trong phần cài đặt của game, không cần dịch.")
+                return info
+            from .formats import air_sign
+            locked = air_sign.program_locked(root)
+            handler = air_xml.AirXmlHandler(root, plain=locked)
+            info.targets = [Target(p, handler) for p in xmls]
+            slot = air_xml.slot_tag(read_text(xmls[0]).text)
+            if slot:
+                info.notes.append(f"Khi chọn English game dùng chữ tiếng Anh có sẵn trong chương trình; bản dịch được "
+                                  f"ghi thêm vào cột {slot.capitalize()}: trong game chọn ngôn ngữ "
+                                  f"\"{air_xml.SLOT_NAMES.get(slot.lower(), slot)}\" để thấy tiếng Việt.")
+            if locked:
+                info.notes.append("Giấy phép Adobe AIR (HARMAN) của game khóa file .swf chứa font, không "
+                                  "thêm được chữ có dấu, nên bản dịch được ghi KHÔNG DẤU; gói được ký lại để game "
+                                  "chấp nhận file đã sửa.")
+            else:
+                info.notes.append("Bảng dịch XML của game Flash: bản dịch ghi vào cột tiếng Anh (trong game chọn "
+                                  "English); font nhúng trong file .swf thiếu chữ có dấu thì app tự thêm (có sao lưu).")
+            return info
+
     # ---------------- FromSoftware (Sekiro, Dark Souls 3...): chỉ khi đã có bản Việt hóa dạng Mod Engine
     fs_game = fromsoft.fromsoft_game(root)
     if fs_game:
@@ -226,7 +256,70 @@ def _detect(root: Path) -> EngineInfo:
     re_paks = [p for p in root.glob("*.pak") if _head(p, 4) == b"KPKA"]
     if re_paks:
         info = EngineInfo("RE Engine (Capcom)", root)
-        info.warnings.append("Gói .pak của RE Engine (KPKA, tên file băm, có mục mã hóa) chưa được hỗ trợ ở bản này.")
+        where = re_msg.installed_vietnamese(root)
+        if where:
+            info.flags.add("vi")
+            info.notes.append(f"Game đã có bản Việt hóa cài sẵn ({where}): cột tiếng Anh của file chữ đã là tiếng "
+                              "Việt. App không sửa bản này.")
+            return info
+        info.warnings.append("Gói .pak của RE Engine (KPKA, tên file băm) chưa được hỗ trợ ghi ở bản này.")
+        return info
+
+    # ---------------- Naughty Dog (The Last of Us Part I...): build/pc/main/*.psarc nén Oodle
+    if naughtydog.main_dir(root):
+        info = EngineInfo("Naughty Dog (PSARC)", root)
+        a = naughtydog.text_archive(root)
+        if a is None:
+            info.warnings.append("Không đọc được gói PSARC (cần thư viện oo2core_*_win64.dll của game) hoặc không "
+                                 "thấy text2/eng.* trong gói.")
+            return info
+        info.targets = [Target(a.path, naughtydog.NaughtyDogHandler(root))]
+        lang = naughtydog.victim_language(a)
+        info.notes.append("Chữ ở text2/eng.* trong gói PSARC (nén Oodle, dùng thư viện có sẵn của game). Gói không còn "
+                          f"chỗ trống trong mục lục nên bản dịch mượn chỗ của bảng chữ '{lang}': khi đã Việt hóa, "
+                          f"ngôn ngữ '{lang}' trong game tạm hiện tiếng Anh; khôi phục sẽ trả lại như cũ.")
+        return info
+
+    # ---------------- Northlight (Remedy: Control...): gói .rmdp + chỉ mục .bin
+    rmdp_dirs = [d for d in (root, root / "data_packfiles") if d.is_dir() and any(d.glob("*.rmdp"))]
+    if rmdp_dirs:
+        info = EngineInfo("Northlight (Remedy)", root)
+        idx = sorted({b for b, _ in northlight.english_tables(root)})
+        for b in idx:
+            t = northlight.NorthlightHandler(root)._table(b)
+            if t and northlight.has_vietnamese(t[2]):
+                info.flags.add("vi")
+                info.notes.append("Bảng chữ tiếng Anh đã có tiếng Việt: app chỉ dịch nốt câu còn tiếng Anh.")
+        handler = northlight.NorthlightHandler(root)
+        info.targets = [Target(b, handler) for b in idx]
+        if idx:
+            info.notes.append("Chữ nằm trong string_table.bin của gói tiếng Anh; bản dịch được nối vào cuối gói "
+                              "(khôi phục = cắt gói về kích thước gốc). Font SDF và font giao diện được thêm chữ Việt.")
+        else:
+            info.warnings.append("Không tìm thấy string_table.bin tiếng Anh trong các gói .rmdp.")
+        return info
+
+    # ---------------- Frostbite (EA: Dead Space 2023...): Data/layout.toc + mục lục nhị phân + cas
+    if frostbite.is_frostbite(root):
+        info = EngineInfo("Frostbite (EA)", root)
+        try:
+            handler = frostbite.FrostbiteHandler(root)
+            tocs = frostbite.loc_tocs(handler.lay)
+        except (OSError, ValueError, KeyError) as e:
+            info.warnings.append(f"Không đọc được layout.toc của Frostbite: {e}")
+            return info
+        tocs = [t for t in tocs if handler.tables(t)]
+        if not tocs:
+            info.warnings.append("Không tìm thấy bảng chữ tiếng Anh (loctext/en.toc) hoặc dữ liệu nén kiểu chưa hỗ "
+                                 "trợ (Oodle).")
+            return info
+        if any(frostbite.has_vietnamese(t.strings) for toc in tocs for _, t in handler.tables(toc)):
+            info.flags.add("vi")
+            info.notes.append("Bảng chữ tiếng Anh đã có tiếng Việt: app chỉ dịch nốt câu còn tiếng Anh.")
+        info.targets = [Target(t, handler) for t in tocs]
+        info.notes.append("Chữ nằm trong res bảng chữ của loctext/en.toc (nén zstd trong cas). Bản dịch được nối vào "
+                          "cuối file cas và toc trỏ sang (khôi phục = cắt cas về cỡ gốc + trả toc). Font TTF giao "
+                          "diện được thêm chữ Việt. Steam 'Verify integrity' sẽ trả lại bản gốc.")
         return info
 
     paks = [p for p in _walk(root) if p.suffix.lower() == ".pak"]

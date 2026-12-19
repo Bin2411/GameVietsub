@@ -115,6 +115,56 @@ def is_transient(e: Exception) -> bool:
     return any(k in name for k in ("Timeout", "Connect", "RemoteProtocol", "ReadError", "NetworkError"))
 
 
+def _plain(x):
+    """Khối nội dung (đối tượng SDK hoặc dict) → dict JSON để lưu phiên và gửi lại nguyên vẹn."""
+    if isinstance(x, (str, int, float, bool)) or x is None:
+        return x
+    if isinstance(x, dict):
+        return {k: _plain(v) for k, v in x.items() if v is not None}
+    if isinstance(x, (list, tuple)):
+        return [_plain(v) for v in x]
+    if hasattr(x, "model_dump"):
+        return x.model_dump(mode="json", exclude_none=True)
+    return {k: _plain(v) for k, v in vars(x).items() if v is not None and not k.startswith("_")}
+
+
+def save_session(path, helper: "GameHelper | None", shown: list[dict], game: str = "") -> None:
+    """Lưu phiên trợ lý: tin nhắn gửi AI (để hỏi tiếp đúng ngữ cảnh) + tin hiện trong khung chat."""
+    import json
+    from pathlib import Path
+    data = {"version": 1, "game": game or (helper.game if helper else ""), "shown": shown,
+            "messages": _plain(helper.messages) if helper else [], "spent": helper.spent if helper else 0.0}
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(p)
+
+
+def load_session(path) -> dict | None:
+    import json
+    from pathlib import Path
+    try:
+        d = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(d, dict) or not d.get("shown"):
+        return None
+    msgs = d.get("messages") or []
+    while msgs and msgs[-1].get("role") == "user":          # lượt hỏi chưa có trả lời: bỏ
+        msgs.pop()
+    d["messages"] = msgs
+    return d
+
+
+def clear_session(path) -> None:
+    from pathlib import Path
+    try:
+        Path(path).unlink()
+    except OSError:
+        pass
+
+
 class GameHelper:
     def __init__(self, settings: Settings, client=None):
         self.s = settings

@@ -12,6 +12,7 @@ _PATTERNS = [
     r"%\d+",                                  # RPG Maker / .NET: %1 %2
     r"<[^<>\n]+>",                             # thẻ rich text / XML: <color=red> </b> <br/>
     r"\[/?[A-Za-z_][\w.=#'\"!:\-]*\]",        # [name] [b] [/b] [color=#fff] (không có dấu cách)
+    r"\[\d+(?:\.\d+)?-\d+(?:\.\d+)?\]",          # mốc thời gian phụ đề: [0.24-2.33] (Northlight)
     r"\$\{?[A-Za-z_]\w*\}?",                   # $var ${var}
     r"\\[nrt]",                                # \n \t viết dạng ký tự thoát
     r"&[a-z]+;|&#\d+;",                        # thực thể HTML

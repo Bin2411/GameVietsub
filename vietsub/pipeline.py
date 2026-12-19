@@ -557,13 +557,14 @@ class Pipeline:
             # file đi kèm bộ ghi tạo thêm cạnh file đích (vd. .utoc/.ucas của gói vá UE5): sao lưu trước khi ghi
             extras = handler.extra_outputs(path) if hasattr(handler, "extra_outputs") else []
             try:
-                if not is_work:
+                own = getattr(handler, "manages_backup", False)   # bộ ghi tự sao lưu (gói lớn chỉ nối thêm)
+                if not is_work and not own:
                     self.backup.backup(path)
                     for x in extras:
                         self.backup.backup(x)
                 if handler.write(path, units, mapping):
                     rep.files_written += 1
-                    if not is_work:
+                    if not is_work and not own:
                         self.backup.record_written(path)
                         for x in extras:
                             self.backup.record_written(x)
