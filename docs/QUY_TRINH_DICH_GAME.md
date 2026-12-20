@@ -230,7 +230,7 @@ classDiagram
 | | `vietsub/common_phrases.py` | Từ điển câu phổ biến (miễn phí) |
 | | `vietsub/tm.py` | Bộ nhớ dịch (dịch rồi không trả tiền lại) |
 | | `vietsub/cost.py` | Ước tính token / chi phí, `Budget` (trần tiền) |
-| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch. `backup_tail(path, head=N)`: file lớn chỉ được nối thêm (gói `.rmdp`, `.psarc`) – lưu kích thước gốc và N byte đầu (mục lục), khôi phục = cắt file + chép lại phần đầu. Bộ ghi có `manages_backup = True` tự sao lưu (pipeline không chép cả file đích) |
+| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch. `backup_tail(path, head=N)`: file lớn chỉ được nối thêm (gói `.rmdp`, `.psarc`) – lưu kích thước gốc và N byte đầu (mục lục), khôi phục = cắt file + chép lại phần đầu. Bộ ghi có `manages_backup = True` tự sao lưu (pipeline không chép cả file đích). Khôi phục gặp file đã đổi sau khi Việt hóa (Steam cập nhật hoặc bị sửa ngoài app): không ghi đè và **không xóa bản gốc** – chuyển sang `stale/<thời điểm>/` (trước đây bản gốc bị xóa rồi lần ghi sau sao lưu nhầm file đã sửa làm “bản gốc”) |
 | | `vietsub/runtime.py` | Chế độ không sửa file game (BepInEx + XUnity) |
 | | `vietsub/fonts.py` | Kiểm tra / thay font TTF/OTF |
 | | `vietsub/safety.py` | Kiểm tra link/file Việt hóa tải về |
@@ -251,7 +251,7 @@ classDiagram
 | | `formats/unreal.py`, `ue_pak.py`, `ue_assets.py`, `ue_iostore.py`, `ue_hash.py` | Unreal: `.locres`, `.pak`, FText trong asset, IoStore UE5 (đọc + ghi container vá; CityHash64, BLAKE3) |
 | | `formats/larian.py` | Baldur's Gate 3 / DOS2 (LSPK) |
 | | `formats/fromsoft.py` | FromSoftware (chỉ khi đã có Mod Engine) |
-| | `formats/godot.py` | Godot `.pck` (`.translation`). Font Latin `.fontdata` (FontFile, nén RSCC/zstd) thiếu chữ Việt được thêm chữ (`ttf_vi`) khi ghi: không thêm thì Godot mượn chữ font khác và ghép "A" của font chính với dấu của font khác → dấu lệch (Buckshot Roulette: "THOÁT"). Font chấm điểm: gạch Đ/đ dựng từ chấm của chính font |
+| | `formats/godot.py` | Godot `.pck` (`.translation`). Font Latin `.fontdata` (FontFile, nén RSCC/zstd) thiếu chữ Việt được thêm chữ (`ttf_vi`) khi ghi: không thêm thì Godot mượn chữ font khác và ghép "A" của font chính với dấu của font khác → dấu lệch (Buckshot Roulette: "THOÁT"). Thêm cả vào font CJK có đủ chữ Latin (DotGothic16). FontFile nhúng thẳng trong theme/scene (`.res`/`.scn`, thường WOFF2 kèm ảnh chữ vẽ sẵn): thiếu chữ Việt thì thêm, đã có thì làm dày nét dấu (`ttf_vi.thicken_marks`), rồi dời offset tài nguyên con. Font chấm điểm / hạt dính liền (fake receipt): dấu dựng bằng chính chấm/hạt của font (mẫu `DOT_MARKS`/`DOT_MARKS_BOLD`), hạt dính nhau, sát chữ – game vẽ menu ~12 px, lọc bỏ điểm mờ và **cắt phần cao hơn ascent của font**: dấu mảnh, hạt lẻ hay dấu quá cao đều mất (CHỌN→CHON, NGƯỜI mất dấu huyền). Muốn biết chữ nào do font nào vẽ: tạm xóa mỗi font một chữ khác nhau rồi xem chữ nào biến mất (ghi kiểu hoàn tác được, không qua sao lưu) |
 | | `formats/w3strings.py` | The Witcher 3 |
 | | `formats/sms_wad.py` | Santa Monica Studio `.wad` (God of War): MSGS_TXT, dựng lại wad, khớp bản Việt có sẵn theo file thoại |
 | | `formats/smf_font.py` | Font SMF3 (distance field) của engine đó: đọc/ghi, ghép chữ tiếng Việt, nới atlas; ghi kèm khi ghi wad |

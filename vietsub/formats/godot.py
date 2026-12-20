@@ -113,7 +113,7 @@ def rscc_compress(raw: bytes, bs: int = 4096) -> bytes:
             + b"".join(blocks))
 
 
-_FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true")
+_FONT_MAGIC = (b"\x00\x01\x00\x00", b"OTTO", b"true", b"wOF2", b"wOFF")
 
 
 def fontdata_font(raw: bytes) -> tuple[int, int] | None:
@@ -149,7 +149,7 @@ def patch_vietnamese_fonts(pck: Pck, log=lambda m: None) -> list[tuple[PckEntry,
             if not loc:
                 continue
             font = raw[loc[0]:loc[0] + loc[1]]
-            if not ttf_vi.is_latin_text_font(font) or not ttf_vi.missing(font):
+            if ttf_vi.missing(font, ttf_vi.LATIN) or not ttf_vi.missing(font):     # cả font CJK có chữ Latin (DotGothic16)
                 continue
             new, added, _failed = ttf_vi.add_vietnamese(font)
         except Exception:
@@ -158,6 +158,69 @@ def patch_vietnamese_fonts(pck: Pck, log=lambda m: None) -> list[tuple[PckEntry,
             raw2 = fontdata_replace(raw, new)
             out.append((e, rscc_compress(raw2) if d[:4] == b"RSCC" else raw2))
             log(f"Font {e.path.rsplit('/', 1)[-1].split('.')[0]}: thêm {len(added)} chữ tiếng Việt")
+    return out
+
+
+def _font_bytes(raw: bytes) -> bytes:
+    """WOFF/WOFF2 → TTF/OTF thường (Godot đọc được cả hai)."""
+    if raw[:4] not in (b"wOF2", b"wOFF"):
+        return raw
+    import io
+    from fontTools.ttLib import TTFont
+    f = TTFont(io.BytesIO(raw))
+    f.flavor = None
+    out = io.BytesIO()
+    f.save(out)
+    return out.getvalue()
+
+
+def _shift_local_offsets(raw: bytes, after: int, delta: int) -> bytes:
+    """Resource nhị phân: bảng tài nguyên con [local://... + offset u64]; dời offset nằm sau chỗ đã đổi cỡ."""
+    import re
+    b = bytearray(raw)
+    for m in re.finditer(rb"local://[A-Za-z0-9_]+\x00", raw):
+        (off,) = struct.unpack_from("<Q", raw, m.end())
+        if off > after:
+            struct.pack_into("<Q", b, m.end(), off + delta)
+    return bytes(b)
+
+
+def patch_embedded_fonts(pck: Pck, log=lambda m: None) -> list[tuple[PckEntry, bytes]]:
+    """FontFile nhúng thẳng trong theme / scene (.res, .scn), thường là WOFF2 kèm ảnh chữ vẽ sẵn: thiếu chữ Việt
+    thì thêm, đã có thì làm dày nét dấu (game vẽ chữ nhỏ không làm mịn làm rơi dấu mảnh)."""
+    from . import ttf_vi
+    out = []
+    for e in pck.entries:
+        if not e.path.endswith((".res", ".scn")):
+            continue
+        d = read_entry(pck, e)
+        try:
+            raw = rscc_decompress(d) if d[:4] == b"RSCC" else d
+        except Exception:
+            continue
+        if not raw or raw[:4] != b"RSRC" or b"FontFile" not in raw:
+            continue
+        loc = fontdata_font(raw)
+        if not loc:
+            continue
+        try:
+            font = _font_bytes(raw[loc[0]:loc[0] + loc[1]])
+            if ttf_vi.missing(font, ttf_vi.LATIN):
+                continue
+            if ttf_vi.missing(font):
+                new, done, _ = ttf_vi.add_vietnamese(font)
+                what = f"thêm {len(done)} chữ tiếng Việt"
+            else:
+                new, done = ttf_vi.thicken_marks(font)
+                what = f"làm dày {len(done)} dấu"
+        except Exception:
+            continue
+        if not done:
+            continue
+        raw2 = fontdata_replace(raw, new)
+        raw2 = _shift_local_offsets(raw2, loc[0], len(raw2) - len(raw))
+        out.append((e, rscc_compress(raw2) if d[:4] == b"RSCC" else raw2))
+        log(f"Font nhúng trong {e.path.rsplit('/', 1)[-1].split('-')[-1]}: {what}")
     return out
 
 
@@ -354,6 +417,7 @@ class GodotPckHandler(Handler):
         if not patches:
             return False
         patches += patch_vietnamese_fonts(pck, self._log)
+        patches += patch_embedded_fonts(pck, self._log)
         append_entries(path, pck, patches)
         return True
 

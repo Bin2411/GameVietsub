@@ -264,3 +264,48 @@ def test_godot_fontdata_rscc_and_vietnamese():
     raw2 = gd.fontdata_replace(raw, new)
     off2, ln2 = gd.fontdata_font(raw2)
     assert raw2[off2:off2 + ln2] == new and raw2.endswith(b"tail-props") and ttf_vi.missing(new) == []
+
+
+def test_restore_keeps_original_when_file_changed(tmp_path):
+    """File game bị sửa ngoài app sau khi Việt hóa: không ghi đè, và KHÔNG xóa bản gốc (chuyển sang stale/)."""
+    from vietsub.backup import BackupManager
+    root = tmp_path / "game"
+    root.mkdir()
+    f = root / "data.bin"
+    f.write_bytes(b"original")
+    bm = BackupManager("x", root, base=tmp_path / "bk")
+    bm.backup(f)
+    f.write_bytes(b"translated")
+    bm.record_written(f)
+    f.write_bytes(b"changed outside")
+    ok, skipped = BackupManager("x", root, base=tmp_path / "bk").restore(log=lambda m: None)
+    assert (ok, skipped) == (0, 1) and f.read_bytes() == b"changed outside"
+    kept = list((tmp_path / "bk").rglob("stale/*/files/data.bin"))
+    assert kept and kept[0].read_bytes() == b"original"
+
+
+def test_godot_shift_local_offsets_after_resize():
+    """Resource nhị phân Godot: đổi cỡ dữ liệu font nhúng thì dời offset các tài nguyên con nằm sau."""
+    import struct as st
+    from vietsub.formats import godot as gd
+    raw = (b"RSRC" + b"\0" * 20 + b"local://A\0" + st.pack("<Q", 100) + b"local://B\0" + st.pack("<Q", 500))
+    out = gd._shift_local_offsets(raw, 300, 40)
+    a = st.unpack_from("<Q", out, out.find(b"local://A\0") + 10)[0]
+    b = st.unpack_from("<Q", out, out.find(b"local://B\0") + 10)[0]
+    assert (a, b) == (100, 540)
+
+
+def test_thicken_marks_keeps_composites():
+    """Font đã có chữ Việt dựng ghép: làm dày nét dấu (diện tích tăng), chữ gốc giữ nguyên."""
+    from fontTools.ttLib import TTFont
+    from vietsub.vi_fonts import font_bytes
+    data = font_bytes(False)
+    new, done = ttf_vi.thicken_marks(data)
+    if not done:                                         # font kèm theo không dựng ghép: không có gì để làm
+        assert new == data
+        return
+    a, b = TTFont(io.BytesIO(data)), TTFont(io.BytesIO(new))
+    m = done[0]
+    area = lambda f: abs((f["glyf"][m].xMax - f["glyf"][m].xMin) * (f["glyf"][m].yMax - f["glyf"][m].yMin))
+    assert area(b) > area(a)
+    assert a["glyf"]["O"].getCoordinates(a["glyf"])[0] == b["glyf"]["O"].getCoordinates(b["glyf"])[0]

@@ -437,6 +437,10 @@ class Noto:
 
 
 class Builder:
+    MARK_WEIGHT = 2.0       # độ dày nét dấu / nét chữ (chỉ khi overlap: font TrueType). Game vẽ menu ~12 px rồi lọc
+                            # bỏ điểm mờ: dấu phải đậm ~2 px mới còn (Buckshot Roulette, font fake receipt)
+    DOT_WEIGHT = 1.3        # bán kính chấm dấu nặng / nét chữ
+    MAX_GROW = 1.6          # làm dày tối đa (theo độ dày sẵn có của nét dấu)
     def __init__(self, font: Font, noto: Noto, overlap: bool = False):
         """overlap: định dạng tô theo chiều (TrueType, khác Flash tô chẵn-lẻ) cho phép nét chồng nhau: khi đó ơ ư
         đ Đ ghép từ chữ gốc của font + móc/gạch, thay vì lấy nguyên chữ của Noto."""
@@ -446,9 +450,93 @@ class Builder:
         self.cap = self._top("H") or self._top("I")
         self.orient = self._orient()
         self._marks: dict[str, list] = {}
+        self.dot = self._dot() if overlap else None
 
     def has(self, ch: str) -> bool:
         return ord(ch) in self.idx
+
+    def _dot(self):
+        """Font chấm điểm: -> một chấm của font, None nếu không phải. Hai kiểu: gạch nối gồm nhiều chấm rời
+        (Dot Matrix), hoặc chữ là chuỗi hạt tròn dính liền (fake receipt: chữ l/I có rất nhiều đoạn cong) –
+        khi đó tự dựng một hạt tròn cỡ bằng nét chữ."""
+        if not self.has("-"):
+            return None
+        hy = self.glyph("-")
+        if len(hy) < 2:
+            stem_ch = next((c for c in "lI" if self.has(c)), None)
+            segs = sum(len(c[2]) for c in self.glyph(stem_ch)) if stem_ch else 0
+            hb = bbox(hy)
+            if segs < 40 or not hb:
+                return None
+            st = self._ring()
+            r = st * 0.62
+            k = 0.5523 * r                                 # cung tròn bằng 4 đoạn bậc hai (xấp xỉ)
+            cx, cy = r, -r
+            pts = [(cx + r, cy), (cx, cy - r), (cx - r, cy), (cx, cy + r)]
+            segs_q = []
+            for i in range(4):
+                (x0, y0), (x1, y1) = pts[i], pts[(i + 1) % 4]
+                segs_q.append(("Q", round(x0 + x1 - cx), round(y0 + y1 - cy), round(x1), round(y1)))
+            self.pitch = st * 1.04
+            return self._fix([(round(pts[0][0]), round(pts[0][1]), segs_q)])[0]
+        d = min(hy, key=lambda c: abs(_area(c)))
+        b = bbox([d])
+        w, h = b[2] - b[0], b[3] - b[1]
+        return d if w > 0 and 0.6 < h / w < 1.6 else None
+
+    # dấu của font chấm điểm: mẫu chấm (hàng trên → dưới), thấp gọn như font điểm ảnh tiếng Việt
+    DOT_MARKS = {"\u0301": ["01", "10"], "\u0300": ["10", "01"], "\u0309": ["11", "01", "10"],
+                 "\u0303": ["0101", "1010"], "\u0302": ["010", "101"], "\u0306": ["101", "010"],
+                 "\u0323": ["1"]}
+    # font hạt dính liền vẽ rất nhỏ (~1 hạt = 1 điểm ảnh): hạt đứng lẻ dễ rơi → các hạt phải dính nhau
+    DOT_MARKS_BOLD = {"\u0301": ["011", "110"], "\u0300": ["110", "011"], "\u0309": ["111", "011", "110"],
+                      "\u0303": ["0111", "1110"], "\u0302": ["0110", "1111"], "\u0306": ["1001", "1111"],
+                      "\u0323": ["11", "11"]}
+
+    def _dot_marks(self, cs, marks, cx, core_top=None):
+        """Dấu dựng bằng chính chấm của font, trên lưới chấm (bước = cỡ chấm, gốc 0 như chữ). Nét mảnh lấy từ
+        Noto thì ở cỡ chữ nhỏ, kết xuất không làm mịn, dễ rơi mất (CHỌN thành CHON); chấm của font thì không.
+        Dấu thanh đi cùng mũ (ầ ấ ẩ) đặt bên phải mũ, cùng hàng, cho khỏi cao quá dòng."""
+        db = bbox([self.dot])
+        p = getattr(self, "pitch", None) or (db[2] - db[0])
+        bb = list(bbox(cs))
+        if core_top is not None:
+            bb[1] = core_top
+        out = list(cs)
+
+        def put(pat, col, row_bottom):              # row_bottom: chỉ số hàng lưới của hàng dưới cùng mẫu
+            for r, line in enumerate(reversed(pat)):
+                for c, v in enumerate(line):
+                    if v == "1":
+                        out.extend(transform([self.dot], 1, (col + c) * p - db[0], (row_bottom - r) * p - db[1]))
+
+        beads = bool(getattr(self, "pitch", None))
+        marks_tbl = self.DOT_MARKS_BOLD if beads else self.DOT_MARKS
+        above = [m for m in marks if m in marks_tbl and m != "\u0323"]
+        if beads:
+            # font hạt: không theo lưới, dấu sát chữ (cách 0,35 hạt) vì game cắt phần cao hơn ascent của font
+            gap = 0.35
+            row = (bb[1] - gap * p) / p - 1                  # hàng dưới cùng của dấu (y âm hướng lên)
+        else:
+            gap = 1
+            row = int((bb[1] + p * 0.3) // p) - 2          # chừa một hàng trống trên hàng chấm trên cùng
+        prev = None
+        side = len(above) == 2 and above[0] in ("\u0302", "\u0306") and above[1] != "\u0303"
+        for m in above:
+            pat = marks_tbl[m]
+            w = len(pat[0])
+            if side and prev:                                # dấu thanh bên phải mũ (font chấm: cao hơn một hàng)
+                put(pat, prev[1] + prev[2], prev[3] - (0 if beads else 1))
+                continue
+            col = round(cx / p - w / 2) - (1 if side else 0)
+            put(pat, col, row)
+            prev = (m, col, w, row)
+            row -= len(pat) + gap
+        if "\u0323" in marks:
+            pat = marks_tbl["\u0323"]
+            top = (max(bb[3], 0) / p + gap) if beads else int(max(bb[3], 0) // p + 0.5) + 1
+            put(pat, round(cx / p - len(pat[0]) / 2), top + len(pat) - 1)
+        return out
 
     def glyph(self, ch: str):
         return self.f.glyphs[self.idx[ord(ch)]][0]
@@ -487,9 +575,13 @@ class Builder:
             out = [c for c in self.glyph(src) if bbox([c])[3] < top] or None
             if out and len(self.glyph(src)) - len(out) != len(self.glyph("a")):
                 out = None                                 # chữ có dấu không ghép từ a + dấu: không chắc
+            if out and self.overlap:
+                out = self._thicken(out)
         if out is None and m in NOTO_MARK and NOTO_MARK[m] in self.noto.gs.keys():
             s = self.xh / self.noto.xh
             out = self._fix(transform(self.noto.contours(NOTO_MARK[m]), s))
+            if self.overlap:
+                out = self._thicken(out, dot=(m == "\u0323"))
         self._marks[m] = out
         return out
 
@@ -529,6 +621,63 @@ class Builder:
                 if b:
                     return b[2] - b[0]
         return self.xh * 0.18
+
+    def _ring(self) -> float:
+        """Độ dày nét chữ đo trên vòng chữ O (viền ngoài - viền trong), không lẫn chân chữ như l/I."""
+        if self.has("O"):
+            cs = self.glyph("O")
+            if len(cs) == 2:
+                a, b = sorted((bbox([c]) for c in cs), key=lambda q: (q[2] - q[0]) * (q[3] - q[1]), reverse=True)
+                t = min(b[0] - a[0], a[2] - b[2], b[1] - a[1], a[3] - b[3])
+                if t > 0:
+                    return t
+        return self._stem()
+
+    def _thicken(self, contours, dot: bool = False):
+        """Dấu Noto mảnh hơn nét chữ của font → làm dày (đẩy đường viền ra theo pháp tuyến) cho bằng nét chữ.
+        Game vẽ chữ nhỏ, không làm mịn: nét mảnh hơn nét chữ bị rơi mất tùy vị trí (CHỌN thành CHON)."""
+        stem = self._ring()
+        area = sum(abs(_area(c)) for c in contours)
+        per = 0.0
+        for c in contours:
+            pts = [(c[0], c[1])] + [(sg[-2], sg[-1]) for sg in c[2]]
+            per += sum(((bx - ax) ** 2 + (by - ay) ** 2) ** 0.5 for (ax, ay), (bx, by) in zip(pts, pts[1:] + pts[:1]))
+        stroke = 2 * area / per if per else stem
+        # nét dấu ít nhất bằng nét chữ (chữ vẽ 16 px: nét chữ ~1,4 px, nét mảnh hơn dễ rơi)
+        want = stem * (self.DOT_WEIGHT if dot else self.MARK_WEIGHT)   # chấm tròn: 2A/P = bán kính
+        d = min((want - stroke) / 2, stroke * self.MAX_GROW)
+        if d <= 1:
+            return contours
+        out = []
+        for x0, y0, segs in contours:
+            pts = [(x0, y0)]
+            for sg in segs:
+                pts += [(sg[1], sg[2]), (sg[3], sg[4])] if sg[0] == "Q" else [(sg[1], sg[2])]
+            if len(pts) > 1 and pts[-1] == pts[0]:
+                pts = pts[:-1]
+            n = len(pts)
+            sign = 1 if _area((x0, y0, [("L", *q) for q in pts[1:]])) > 0 else -1
+            moved = []
+            for k, (x, y) in enumerate(pts):
+                (px, py), (qx, qy) = pts[k - 1], pts[(k + 1) % n]
+                tx, ty = qx - px, qy - py
+                ln = (tx * tx + ty * ty) ** 0.5 or 1
+                nx, ny = ty / ln * sign, -tx / ln * sign
+                moved.append((x + nx * d, y + ny * d))
+            # dựng lại theo đúng cấu trúc đoạn
+            it = iter(moved[1:] + moved[:1])
+            ns = []
+            for sg in segs:
+                if sg[0] == "Q":
+                    c1, e1 = next(it), next(it)
+                    ns.append(("Q", round(c1[0]), round(c1[1]), round(e1[0]), round(e1[1])))
+                else:
+                    e1 = next(it)
+                    ns.append(("L", round(e1[0]), round(e1[1])))
+            out.append((round(moved[0][0]), round(moved[0][1]), ns))
+        a0 = sum(abs(_area(c)) for c in contours)
+        a1 = sum(abs(_area(c)) for c in out)
+        return out if a1 > a0 else contours                 # đẩy sai chiều thì giữ nguyên
 
     def _rect(self, x0, y0, x1, y1):
         c = (round(x0), round(y0), [("L", round(x1), round(y0)), ("L", round(x1), round(y1)),
@@ -644,6 +793,13 @@ class Builder:
                 cb = bbox(core)
                 cx = (cb[0] + cb[2]) / 2
         top = bb[1]
+        if self.dot is not None:
+            core_top = None
+            if base in ("Ơ", "Ư", "ơ", "ư"):                # dấu đặt theo đầu phần O/U, không theo móc (móc cao hơn)
+                c = {"Ơ": "O", "Ư": "U", "ơ": "o", "ư": "u"}[base]
+                if self.has(c):
+                    core_top = bbox(self.glyph(c))[1]
+            return self._dot_marks(cs, marks, cx, core_top), adv
         gap = self._gap()
         for m in marks:
             mc = self.mark(m)
@@ -653,10 +809,12 @@ class Builder:
             mw = (mb[0] + mb[2]) / 2
             if m == "\u0323":                              # dấu nặng: dưới chân chữ
                 y0 = max(0, min(bb[3], 0)) + gap
-                cs += transform(mc, 1, cx - mw, y0 - mb[1])
+                placed = transform(mc, 1, cx - mw, y0 - mb[1])
             else:
-                cs += transform(mc, 1, cx - mw, top - gap - mb[3])
-                top = top - gap - (mb[3] - mb[1])
+                placed = transform(mc, 1, cx - mw, top - gap - mb[3])
+            cs += placed
+            if m != "\u0323":
+                top = bbox(placed)[1]
         return cs, adv
 
     def bounds(self, cs):

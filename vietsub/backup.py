@@ -77,6 +77,21 @@ class BackupManager:
                 e["written_sha"] = sha256(path) if path.exists() else None
             self._save()
 
+    def _stale(self, rel: str, e: dict) -> Path:
+        """Chuyển bản gốc của một file sang stale/<thời điểm>/ (kèm mục manifest) thay vì xóa."""
+        dst_dir = self.dir / "stale" / time.strftime("%Y%m%d-%H%M%S")
+        src = self.files_dir / rel
+        if src.exists():
+            dst = dst_dir / "files" / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dst))
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        info = dst_dir / "manifest.json"
+        old = json.loads(info.read_text(encoding="utf-8")) if info.exists() else {"game_root": str(self.root), "files": {}}
+        old["files"][rel] = e
+        info.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
+        return dst_dir
+
     def has_backup(self) -> bool:
         return bool(self.manifest["files"])
 
@@ -95,7 +110,9 @@ class BackupManager:
             target = self.root / rel
             if "tail_from" in e:                  # chỉ nối thêm vào cuối: cắt về kích thước gốc
                 if not target.exists() or target.stat().st_size != e.get("written_size", target.stat().st_size):
-                    log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật).")
+                    kept_at = self._stale(rel + ".head", e) if e.get("head") else None
+                    log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật)."
+                        + (f" Phần đầu gốc vẫn giữ tại {kept_at}." if kept_at else ""))
                     skipped += 1
                 else:
                     with open(target, "r+b") as f:
@@ -107,9 +124,14 @@ class BackupManager:
                 del self.manifest["files"][rel]
                 continue
             written = e.get("written_sha", "missing")
-            if target.exists() and written not in ("missing", None) and sha256(target) != written:
-                # File đã bị Steam cập nhật sau khi Việt hóa: không ghi đè bản mới bằng bản gốc cũ.
-                log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật).")
+            changed = target.exists() and written not in ("missing", None) and sha256(target) != written
+            if changed or (target.exists() and written == "missing" and e.get("orig_sha")
+                           and sha256(target) != e["orig_sha"]):
+                # File đã thay đổi sau khi Việt hóa (Steam cập nhật, hoặc bị sửa ngoài app): không ghi đè bằng bản gốc
+                # cũ, nhưng cũng KHÔNG xóa bản gốc đó – chuyển sang stale/ để còn lấy lại được.
+                kept_at = self._stale(rel, e)
+                log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật). "
+                    f"Bản gốc cũ vẫn giữ tại {kept_at}.")
                 skipped += 1
                 del self.manifest["files"][rel]
                 continue

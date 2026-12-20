@@ -123,6 +123,8 @@ def add_vietnamese(data: bytes, noto: sf.Noto | None = None) -> tuple[bytes, lis
         font["glyf"][name] = g
         order.append(name)
         hmtx[name] = (a, getattr(g, "xMin", 0))
+        if "vmtx" in font:                                # font CJK có chiều dọc: chép số đo dọc của chữ A
+            font["vmtx"][name] = font["vmtx"][cmap[ord("A")]]
         for t in font["cmap"].tables:
             if t.isUnicode():
                 t.cmap[ord(ch)] = name
@@ -137,3 +139,111 @@ def add_vietnamese(data: bytes, noto: sf.Noto | None = None) -> tuple[bytes, lis
     out = io.BytesIO()
     font.save(out)
     return out.getvalue(), added, failed
+
+
+def _ring_stem(font) -> float | None:
+    """Độ dày nét chữ đo trên vòng chữ O (viền ngoài - viền trong)."""
+    cm = font.getBestCmap()
+    g = font["glyf"]
+    if ord("O") not in cm:
+        return None
+    gl = g[cm[ord("O")]]
+    if gl.isComposite() or gl.numberOfContours != 2:
+        return None
+    c, ends, _ = gl.getCoordinates(g)
+    boxes = []
+    s = 0
+    for e in ends:
+        xs = [p[0] for p in c[s:e + 1]]
+        ys = [p[1] for p in c[s:e + 1]]
+        boxes.append((min(xs), min(ys), max(xs), max(ys)))
+        s = e + 1
+    a, b = sorted(boxes, key=lambda q: (q[2] - q[0]) * (q[3] - q[1]), reverse=True)
+    t = min(b[0] - a[0], a[2] - b[2], b[1] - a[1], a[3] - b[3])
+    return t if t > 0 else None
+
+
+def thicken_marks(data: bytes, ratio: float = 0.9) -> tuple[bytes, list[str]]:
+    """Font đã có chữ Việt dựng ghép (chữ gốc + dấu): làm dày các nét dấu cho gần bằng nét chữ.
+    Game vẽ chữ nhỏ không làm mịn (Godot 16 px): dấu mảnh rơi mất tùy vị trí (CHỌN thành CHON, NGƯỜI mất dấu
+    huyền). -> (font mới, tên các dấu đã làm dày); không làm được thì trả lại nguyên dữ liệu."""
+    from fontTools.ttLib import TTFont
+    font = TTFont(io.BytesIO(data))
+    if "glyf" not in font:
+        return data, []
+    g = font["glyf"]
+    cm = font.getBestCmap()
+    stem = _ring_stem(font)
+    if not stem:
+        return data, []
+    marks = set()
+
+    def collect(name):
+        gl = g[name]
+        if gl.isComposite():
+            for c in gl.components:
+                collect(c.glyphName)
+        else:
+            marks.add(name)
+
+    for ch in sf.VI_CHARS:
+        n = cm.get(ord(ch))
+        if n and g[n].isComposite():
+            for c in g[n].components[1:]:               # thành phần đầu là chữ gốc
+                collect(c.glyphName)
+    done = []
+    for name in sorted(marks):
+        gl = g[name]
+        if gl.numberOfContours <= 0:
+            continue
+        coords, ends, flags = gl.getCoordinates(g)
+        pts = [tuple(p) for p in coords]
+        area = per = 0.0
+        s = 0
+        contours = []
+        for e in ends:
+            cpts = pts[s:e + 1]
+            contours.append((s, cpts))
+            a2 = sum(cpts[i - 1][0] * cpts[i][1] - cpts[i][0] * cpts[i - 1][1] for i in range(len(cpts))) / 2
+            area += abs(a2)
+            per += sum(((cpts[i][0] - cpts[i - 1][0]) ** 2 + (cpts[i][1] - cpts[i - 1][1]) ** 2) ** 0.5
+                       for i in range(len(cpts)))
+            s = e + 1
+        stroke = 2 * area / per if per else stem
+        d = min((stem * ratio - stroke) / 2, stroke * 0.35)
+        if d <= 1:
+            continue
+        new = list(pts)
+        for s, cpts in contours:
+            n = len(cpts)
+            a2 = sum(cpts[i - 1][0] * cpts[i][1] - cpts[i][0] * cpts[i - 1][1] for i in range(n)) / 2
+            sign = 1 if a2 > 0 else -1
+            for k in range(n):
+                (px, py), (qx, qy) = cpts[k - 1], cpts[(k + 1) % n]
+                tx, ty = qx - px, qy - py
+                ln = (tx * tx + ty * ty) ** 0.5 or 1
+                # pháp tuyến hướng ra ngoài (TrueType: đường ngoài theo chiều kim đồng hồ, diện tích âm)
+                nx, ny = -ty / ln * sign, tx / ln * sign
+                new[s + k] = (round(cpts[k][0] - nx * d), round(cpts[k][1] - ny * d))
+        old_area = area
+        gl.coordinates = type(gl.coordinates)(new)
+        c2, _, _ = gl.getCoordinates(g)
+        a_new = 0.0
+        s = 0
+        for e in ends:
+            cp = [tuple(p) for p in c2[s:e + 1]]
+            a_new += abs(sum(cp[i - 1][0] * cp[i][1] - cp[i][0] * cp[i - 1][1] for i in range(len(cp))) / 2)
+            s = e + 1
+        if a_new <= old_area:                            # đẩy sai chiều: đảo lại
+            gl.coordinates = type(gl.coordinates)([(2 * p[0] - q[0], 2 * p[1] - q[1]) for p, q in zip(pts, new)])
+        gl.recalcBounds(g)
+        done.append(name)
+    if not done:
+        return data, []
+    for t in ("hdmx", "LTSH", "VDMX"):
+        if t in font:
+            del font[t]
+    out = io.BytesIO()
+    font.flavor = None
+    font.save(out)
+    return out.getvalue(), done
