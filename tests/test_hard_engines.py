@@ -309,3 +309,11 @@ def test_thicken_marks_keeps_composites():
     area = lambda f: abs((f["glyf"][m].xMax - f["glyf"][m].xMin) * (f["glyf"][m].yMax - f["glyf"][m].yMin))
     assert area(b) > area(a)
     assert a["glyf"]["O"].getCoordinates(a["glyf"])[0] == b["glyf"]["O"].getCoordinates(b["glyf"])[0]
+
+
+def test_charset_string_not_translated():
+    """Chuỗi bảng ký tự của game (Naughty Dog: thứ tự ký tự của font) không được dịch."""
+    from vietsub.formats.base import is_translatable
+    assert not is_translatable('etoanirsldhucfmpgbyw.T><-AE"kSvI|CRPOL/MDN,:=H2UFBG_W')
+    assert is_translatable("Change the language of spoken dialogue.")
+

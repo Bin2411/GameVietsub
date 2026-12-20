@@ -80,6 +80,12 @@ _URLISH = re.compile(r"^(https?://|www\.|[\w\-]+\.(png|jpg|ogg|wav|mp3|json|txt|
 _VI_MARKS = re.compile(r"[ăâđêôơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]", re.I)
 
 
+def is_charset(s: str) -> bool:
+    """Chuỗi liệt kê ký tự (Naughty Dog: bảng ký tự cho hiệu ứng chữ chạy): dài, không khoảng trắng, ít lặp."""
+    t = s.strip()
+    return len(t) >= 30 and not re.search(r"\s", t) and len(set(t)) > len(t) * 0.8
+
+
 def is_translatable(s: str) -> bool:
     t = s.strip()
     if len(t) < 2 or not _HAS_LETTER.search(t):
@@ -89,6 +95,8 @@ def is_translatable(s: str) -> bool:
     if re.fullmatch(r"\(\s*\w+\s*=[^()]*\)", t):  # (Action=UseItem): giá trị cấu hình
         return False
     if _URLISH.match(t):
+        return False
+    if is_charset(t):     # bảng ký tự của game ("etoanirsl..."): không phải câu chữ
         return False
     if " " not in t and _IDENT.match(t):
         # một từ đơn: chỉ dịch nếu trông như từ ngữ tự nhiên (Viết Hoa hoặc thường, không có _ . / số lẫn)
