@@ -48,12 +48,3 @@ class TranslationMemory:
             if game:
                 return self.db.execute("SELECT COUNT(*) FROM tm WHERE game=?", (game,)).fetchone()[0]
             return self.db.execute("SELECT COUNT(*) FROM tm").fetchone()[0]
-
-    def forget_game(self, game: str) -> None:
-        with self._lock:
-            self.db.execute("DELETE FROM tm WHERE game=?", (game,))
-            self.db.commit()
-
-    def export_game(self, game: str) -> list[tuple[str, str]]:
-        with self._lock:
-            return self.db.execute("SELECT source, target FROM tm WHERE game=? ORDER BY created", (game,)).fetchall()

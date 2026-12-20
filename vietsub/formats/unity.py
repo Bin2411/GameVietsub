@@ -442,26 +442,3 @@ class UnityAssetsHandler(Handler):
         if changed:
             _save_env(env, path)
         return changed
-
-
-def unity_fonts(path: Path) -> list[dict]:
-    """Liệt kê font trong file asset: TTF nhúng (Font) và TextMeshPro (TMP_FontAsset)."""
-    if not UnityPy:
-        return []
-    out = []
-    try:
-        env = _load(path)
-    except Exception:
-        return []
-    for obj in env.objects:
-        try:
-            if obj.type.name == "Font":
-                d = obj.read()
-                out.append({"name": d.m_Name, "type": "ttf", "data": bytes(d.m_FontData or b"")})
-            elif obj.type.name == "MonoBehaviour":
-                n = obj.peek_name()
-                if n and ("SDF" in n or "TMP" in n):
-                    out.append({"name": n, "type": "tmp", "data": b""})
-        except Exception:
-            continue
-    return out

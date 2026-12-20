@@ -1,7 +1,6 @@
 """Trợ lý chơi game: gọi AI (giả lập, không tốn tiền), lịch sử chỉ nối thêm, ảnh, cửa sổ chat nổi."""
 import os
 import time
-from pathlib import Path
 from types import SimpleNamespace as NS
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")

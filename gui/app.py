@@ -13,9 +13,8 @@ from PySide6.QtCore import QFileSystemWatcher, QObject, Qt, QThread, QTimer, QUr
 from PySide6.QtGui import QBrush, QColor, QDesktopServices, QFont
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog,
                                QDialogButtonBox, QDoubleSpinBox, QSpinBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout,
-                               QHeaderView, QInputDialog, QSizePolicy, QLabel, QLineEdit, QMainWindow, QMenu, QMessageBox,
-                               QPlainTextEdit, QPushButton, QScrollArea, QSplitter, QStackedWidget, QTableWidget,
-                               QTableWidgetItem, QVBoxLayout, QWidget)
+                               QHeaderView, QInputDialog, QSizePolicy, QLabel, QLineEdit, QMainWindow, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea, QStackedWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from gui import shortcut, theme
 from gui.details import (AchievementRow, AchievementsDialog, FontPicker, HeroBanner, ImageLoader, NewsRow,
@@ -31,8 +30,7 @@ from gui.widgets import (BadgeDelegate, GameTable, RowDelegate, SmoothProgress, 
 from vietsub import __version__, community, freshness, runtime, safety, sources
 from gui.plan_dialog import PlanDialog, SourcesDialog
 from vietsub.config import PRESETS, Settings, load_settings, save_settings
-from vietsub.fonts import system_vietnamese_fonts
-from vietsub.paths import data_dir, tools_dir
+from vietsub.paths import data_dir
 from vietsub.pipeline import Pipeline, glossary_path
 from vietsub import updater
 from vietsub.steam import Game, app_activity, fetch_store_info, find_steam_root, owned_appids, sync_library, watch_paths

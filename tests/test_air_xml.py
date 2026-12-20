@@ -1,7 +1,6 @@
 """Bảng dịch XML của game Adobe AIR và thêm chữ Việt vào font nhúng .swf (dữ liệu tự tạo, không cần game)."""
 import struct
 import zlib
-from pathlib import Path
 
 from vietsub.detect import detect
 from vietsub.formats import air_xml, swf_font as sf

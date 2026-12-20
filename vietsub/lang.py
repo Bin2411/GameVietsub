@@ -78,10 +78,6 @@ def language_of_name(name: str, strict: bool = False) -> str | None:
     return None
 
 
-def is_other_language_name(name: str) -> bool:
-    return language_of_name(name) in ("other", "vi")
-
-
 # Chữ viết không phải Latin: Hy Lạp, Kirin, Armenia, Do Thái, Ả Rập, Thái, Hangul, Kana, CJK...
 _NON_LATIN = re.compile(r"[Ͱ-ϿЀ-ԯ԰-֏֐-׿؀-ۿ฀-๿"
                         r"ᄀ-ᇿ぀-ヿ㐀-䶿一-鿿가-힯ｦ-ﾟ]")

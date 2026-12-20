@@ -1,11 +1,9 @@
 """Tin cập nhật từ Steam: làm sạch nội dung, lưu đệm, tin mới / đã xem, gom tin cả thư viện."""
 import os
 import time
-from pathlib import Path
 
 import pytest
 
-from vietsub import news
 from vietsub.news import NewsItem, SeenStore, clean_text, library_news, news_for
 
 

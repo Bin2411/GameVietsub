@@ -11,8 +11,6 @@ from __future__ import annotations
 import re
 import struct
 import zlib
-from dataclasses import dataclass
-from pathlib import Path
 
 _CJK = re.compile(r"[぀-ヿ㐀-鿿가-힯]")
 _ASSET_HINT = re.compile(r"(text|dialog|string|message|subtitle|talk|quest|item|mission|tutorial|tips|help|"
@@ -180,13 +178,6 @@ def scan_lang_rows(data: bytes) -> list[tuple[int, str, str]]:
 
 def plausible_ftext(ns: str, key: str) -> bool:
     return bool(_IDENT.match(key)) and (ns == "" or bool(re.match(r"^[\w.\- /]+$", ns)))
-
-
-@dataclass
-class AssetSource:
-    pak: Path
-    entry: object
-    info: object
 
 
 def pick_text_assets(entries, limit: int = 3000, ext: str = ".uexp") -> list:

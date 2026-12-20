@@ -86,14 +86,6 @@ def _footer(path: Path):
     return version, index_off, index_size, encrypted, methods
 
 
-def is_unreal_pak(path: Path) -> bool:
-    try:
-        _footer(path)
-        return True
-    except (PakError, OSError, struct.error):
-        return False
-
-
 def _read_entry_legacy(f, version: int) -> PakFileEntry:
     off, size, unc = struct.unpack("<qqq", f.read(24))
     if version >= 8:

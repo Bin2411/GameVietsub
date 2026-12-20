@@ -100,10 +100,6 @@ def split_value(v: str) -> tuple[str, str, str]:
     return ctrl, core, body[len(core):]
 
 
-def is_lang_wad(path: Path) -> bool:
-    return path.suffix.lower() == ".wad" and path.stem.lower().startswith("r_lang_")
-
-
 def lang_wads(root: Path) -> list[Path]:
     base = root / "exec" / "wad"
     return sorted(p for p in base.glob("*/r_lang_*.wad")) if base.is_dir() else []

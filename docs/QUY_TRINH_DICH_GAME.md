@@ -230,7 +230,7 @@ classDiagram
 | | `vietsub/common_phrases.py` | Từ điển câu phổ biến (miễn phí) |
 | | `vietsub/tm.py` | Bộ nhớ dịch (dịch rồi không trả tiền lại) |
 | | `vietsub/cost.py` | Ước tính token / chi phí, `Budget` (trần tiền) |
-| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch. `backup_tail(path, head=N)`: file lớn chỉ được nối thêm (gói `.rmdp`, `.psarc`) – lưu kích thước gốc và N byte đầu (mục lục), khôi phục = cắt file + chép lại phần đầu. Bộ ghi có `manages_backup = True` tự sao lưu (pipeline không chép cả file đích). Khôi phục gặp file đã đổi sau khi Việt hóa (Steam cập nhật hoặc bị sửa ngoài app): không ghi đè và **không xóa bản gốc** – chuyển sang `stale/<thời điểm>/` (trước đây bản gốc bị xóa rồi lần ghi sau sao lưu nhầm file đã sửa làm “bản gốc”) |
+| Ghi / an toàn | `vietsub/backup.py` | Sao lưu, khôi phục, áp lại bản dịch. `backup_tail(path, head=N)`: file lớn chỉ được nối thêm (gói `.rmdp`, `.psarc`) – lưu kích thước gốc và N byte đầu (mục lục), khôi phục = cắt file + chép lại phần đầu. Bộ ghi có `manages_backup = True` tự sao lưu (pipeline không chép cả file đích). Khôi phục gặp file đã đổi sau khi Việt hóa (Steam cập nhật hoặc bị sửa ngoài app): không ghi đè và **không xóa bản gốc** – chuyển sang `stale/<thời điểm>/` (trước đây bản gốc bị xóa rồi lần ghi sau sao lưu nhầm file đã sửa làm “bản gốc”). Khôi phục xong mà không còn gì giữ lại thì xóa luôn thư mục sao lưu của game |
 | | `vietsub/runtime.py` | Chế độ không sửa file game (BepInEx + XUnity) |
 | | `vietsub/fonts.py` | Kiểm tra / thay font TTF/OTF |
 | | `vietsub/safety.py` | Kiểm tra link/file Việt hóa tải về |

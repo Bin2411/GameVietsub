@@ -39,10 +39,6 @@ def encrypt(b: bytes) -> bytes:
     return bytes(out)
 
 
-def is_msg(b: bytes) -> bool:
-    return len(b) > 72 and b[4:8] == b"GMSG"
-
-
 def read_msg(b: bytes) -> list[tuple[str, list[str]]]:
     """-> [(tên mục, [chuỗi theo ngôn ngữ])]."""
     ne, _, nl, _ = struct.unpack_from("<4I", b, 16)

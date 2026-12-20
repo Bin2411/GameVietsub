@@ -159,6 +159,8 @@ class BackupManager:
             log(f"Đã giữ lại bản Việt hóa ({len(kept)} file) tại {snap} để kiểm tra hoặc áp dụng lại.")
         if not self.manifest["files"]:
             shutil.rmtree(self.files_dir, ignore_errors=True)
+            if all(p.name == "manifest.json" for p in self.dir.iterdir()):   # không còn gì giữ lại: bỏ cả thư mục
+                shutil.rmtree(self.dir, ignore_errors=True)
         return ok, skipped
 
     def snapshots(self) -> list[Path]:

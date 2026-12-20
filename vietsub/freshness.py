@@ -243,7 +243,3 @@ def change_text(c: Change) -> tuple[str, str]:
     if c.kind == "updated":
         return f"Bản Việt hóa vừa cập nhật: {c.title}", f"Cập nhật ngày {fmt_date(c.date)}, nên tải lại bản mới."
     return f"Bản Việt hóa đã cũ: {c.title}", "Nhóm ghi bản dịch chưa theo kịp bản game mới."
-
-
-def to_json(x) -> str:
-    return json.dumps(asdict(x), ensure_ascii=False)

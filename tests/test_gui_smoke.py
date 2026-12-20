@@ -74,7 +74,6 @@ def test_filter_and_sort(tmp_path):
 
 def test_detail_panel_by_category_and_worker_thread(tmp_path):
     import time
-    from pathlib import Path
     from PySide6.QtCore import QThread
     from PySide6.QtWidgets import QApplication
     from gui.app import MainWindow

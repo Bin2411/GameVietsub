@@ -1,6 +1,5 @@
 """Giờ chơi, thành tựu (dữ liệu Steam trên máy), khôi phục giữ lại bản dịch, font của game."""
 import os
-from pathlib import Path
 
 import pytest
 

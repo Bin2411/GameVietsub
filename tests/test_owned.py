@@ -1,6 +1,5 @@
 """Game đã mua chưa cài: đọc packageinfo.vdf (license của tài khoản), tra tên qua API giả (không gọi mạng)."""
 import struct
-from pathlib import Path
 
 from vietsub import owned
 from vietsub.steam import owned_appids, watch_paths

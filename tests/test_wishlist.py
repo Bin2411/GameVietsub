@@ -1,12 +1,11 @@
 """Wishlist Steam: đọc giá VN, theo dõi giá thấp nhất, báo đợt giảm giá; bảng wishlist và tiêu đề STT."""
 import json
 import os
-import time
 import urllib.parse
 
 import pytest
 
-from vietsub.wishlist import PriceHistory, WishItem, fmt_vnd, load_wishlist, parse_store_item
+from vietsub.wishlist import PriceHistory, fmt_vnd, load_wishlist, parse_store_item
 
 
 @pytest.fixture(autouse=True)

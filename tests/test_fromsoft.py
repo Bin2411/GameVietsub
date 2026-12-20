@@ -1,6 +1,5 @@
 """Game FromSoftware có bản Việt hóa Mod Engine: đọc/ghi DCX > BND4 > FMG, chỉ dịch câu còn sót."""
 import struct
-import zlib
 
 from vietsub.formats import fromsoft as F
 

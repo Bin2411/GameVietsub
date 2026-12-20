@@ -62,12 +62,6 @@ class Settings:
     helper_model: str = "claude-opus-5-5"
     helper_effort: str = "low"
 
-    def apply_preset(self, name: str) -> None:
-        if name in PRESETS:
-            self.preset = name
-            for k, v in PRESETS[name].items():
-                setattr(self, k, v)
-
     def can_translate(self) -> bool:
         """Có bộ dịch dùng được: AI trên máy (Ollama) hoặc có khóa Claude API."""
         return self.engine == "ollama" or bool(self.resolved_api_key())

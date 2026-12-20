@@ -11,7 +11,7 @@ import json
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -197,7 +197,3 @@ def load_wishlist(steamid64: str, progress: Callable[[int, int], None] | None = 
     alerts = (history or PriceHistory()).update(items)
     items.sort(key=lambda w: (not w.on_sale, -w.discount, w.name.casefold()))
     return items, alerts
-
-
-def to_dict(w: WishItem) -> dict:
-    return asdict(w)

@@ -317,3 +317,14 @@ def test_charset_string_not_translated():
     assert not is_translatable('etoanirsldhucfmpgbyw.T><-AE"kSvI|CRPOL/MDN,:=H2UFBG_W')
     assert is_translatable("Change the language of spoken dialogue.")
 
+
+
+def test_restore_removes_empty_backup_dir(tmp_path):
+    """Khôi phục xong, không còn gì giữ lại (bản gốc cũ, bản dịch) thì không để lại thư mục chỉ có manifest rỗng."""
+    from vietsub.backup import BackupManager
+    game = tmp_path / "game"; game.mkdir()
+    f = game / "text.txt"; f.write_text("gốc", encoding="utf-8")
+    bm = BackupManager("123", game, base=tmp_path / "bk")
+    bm.backup(f); f.write_text("dịch", encoding="utf-8"); bm.record_written(f)
+    assert bm.restore(log=lambda m: None, keep_translation=False) == (1, 0)
+    assert f.read_text(encoding="utf-8") == "gốc" and not bm.dir.exists()

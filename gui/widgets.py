@@ -5,8 +5,8 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import (QAbstractAnimation, QEvent, QEasingCurve, QParallelAnimationGroup, QPoint, QPointF,
-                            QPropertyAnimation, QRect, QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer,
-                            QVariantAnimation, Property, QPauseAnimation)
+                            QPropertyAnimation, QRectF, QSequentialAnimationGroup, QSize, Qt, QTimer,
+                            QVariantAnimation, QPauseAnimation)
 from PySide6.QtGui import (QBrush, QColor, QFont, QIcon, QLinearGradient, QPainter, QPainterPath, QPalette, QPen,
                            QPixmap)
 from PySide6.QtWidgets import (QGraphicsOpacityEffect, QHBoxLayout, QLabel, QProgressBar, QStyle,

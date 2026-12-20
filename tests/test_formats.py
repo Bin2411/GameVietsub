@@ -1,5 +1,4 @@
 import json
-from pathlib import Path
 
 from vietsub import placeholders
 from vietsub.formats import generic

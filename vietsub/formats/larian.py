@@ -172,10 +172,6 @@ def build_loca(entries: list[tuple[str, int, str]]) -> bytes:
     return bytes(head + body)
 
 
-def _loca_names(pak: Pak) -> list[str]:
-    return [e.name for e in pak.entries if e.name.lower().endswith(".loca")]
-
-
 class LarianLocaHandler(Handler):
     """Đọc/ghi các file .loca trong một gói LSPK (vd. Localization/English.pak)."""
     name = "larian-loca"
