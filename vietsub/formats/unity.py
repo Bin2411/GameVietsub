@@ -212,6 +212,58 @@ def raw_strings(raw: bytes, max_len: int = 8000) -> list[tuple[int, int, str]]:
                 i = end
                 continue
         i += 4
+    have = {a for a, _end, _s in out}
+    return sorted(out + [x for x in language_labels(raw) if x[0] not in have])
+
+
+def _text_at(raw: bytes, i: int) -> tuple[int, str] | None:
+    """Chuỗi Unity (có thể rỗng) tại `i` -> (vị trí sau chuỗi, chuỗi); None nếu không phải chữ."""
+    if i + 4 > len(raw):
+        return None
+    (ln,) = struct.unpack_from("<i", raw, i)
+    end = i + 4 + ln
+    if not 0 <= ln <= 8000 or end > len(raw):
+        return None
+    pad = -end % 4
+    if raw[end:end + pad].strip(b"\0"):
+        return None
+    try:
+        s = raw[i + 4:end].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    return None if _CTRL.search(s) else (end + pad, s)
+
+
+def language_labels(raw: bytes, min_langs: int = 5) -> list[tuple[int, int, str]]:
+    """Nhãn ngắn (kể cả một từ) đứng đầu bản ghi nhiều ngôn ngữ: int32 số bản ghi, rồi mỗi bản ghi là các chuỗi liền
+    nhau "Resolution", "Résolution", "Risoluzione"... Chỉ nhận khi có ít nhất `min_langs` chuỗi mỗi bản ghi và có chữ
+    ngoài ASCII (bản dịch thật), nên không nhầm với tên kỹ thuật. -> [(đầu, cuối, chuỗi tiếng Anh)]"""
+    out, i = [], 0
+    while i + 8 <= len(raw):
+        (count,) = struct.unpack_from("<i", raw, i)
+        first = _text_at(raw, i + 4) if 1 <= count <= 500 else None
+        if not first or len(first[1]) < 2:
+            i += 4
+            continue
+        run, p = [], i + 4
+        while (x := _text_at(raw, p)) is not None:
+            run.append((p, x[0], x[1]))
+            p = x[0]
+        while run and not run[-1][2]:                     # số 0 phía sau bản ghi trông như chuỗi rỗng
+            run.pop()
+        size = -(-len(run) // count)                      # số ngôn ngữ mỗi bản ghi (ngôn ngữ cuối có thể để trống)
+        if size < min_langs:
+            i += 4
+            continue
+        for k in range(0, len(run), size):
+            rec = run[k:k + size]
+            a, b, s = rec[0]
+            others = "".join(x[2] for x in rec[1:])
+            if s.isascii() and re.search(r"[A-Za-z]{2}", s) and not others.isascii() \
+                    and is_translatable(s.replace("/", " / ")) \
+                    and not _CODEY.search(s):
+                out.append((a, b, s))
+        i = run[-1][1]
     return out
 
 
@@ -388,8 +440,8 @@ class UnityAssetsHandler(Handler):
     def finalize(self, backup, log=lambda m: None) -> int:
         if not self.font_dirs:
             return 0
-        from .unity_tmp import patch_game
-        return patch_game(self.font_dirs, backup, log)
+        from . import unity_ccfont, unity_tmp
+        return unity_tmp.patch_game(self.font_dirs, backup, log) + unity_ccfont.patch_game(self.font_dirs, backup, log)
 
     def write(self, path: Path, units, translations) -> bool:
         if not UnityPy:

@@ -528,7 +528,7 @@ Cột **Phạm vi** cho biết bộ xử lý dùng chung cho cả họ engine ha
 | **XNA/FNA – JSON nhúng trong exe .NET** | Một game | JSON ngôn ngữ trong tài nguyên .NET | ReLogic Resource Pack + font | Terraria (5). Cần: bộ ghi tài nguyên .NET chung |
 | **REDengine 3** – `.w3strings` | Chung cho họ (mới có 1 game) | `content/**/en.w3strings` | Mod trong `mods/` | Witcher 3 (3) |
 | **Klei** – `strings.pot` | Chung cho họ (mới có 1 game) | `.pot` trong `scripts.zip` | Mod ngôn ngữ `mods/` | DST (3) |
-| **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity. Font TMP (`unity_tmp.py`): font nào cả chuỗi dự phòng thiếu chữ Việt thì thêm font động cùng file có nguồn đủ chữ Việt (Roboto, Noto...) vào cuối danh sách dự phòng | DAVE (4): ghi 28.751 câu, game tải được bundle đã sửa, chữ thân hiện "Việt"; font tiêu đề Snowstorm/Apotek hiện ô vuông → đã thêm dự phòng Roboto, chờ thử; Ori (3) |
+| **Unity** – TextAsset, I2, bảng dữ liệu, MonoBehaviour, Addressables | Chung | Asset/bundle | Sửa asset (sao lưu) / runtime BepInEx + XUnity. Font ảnh SDF CCFont/BitmapFont của Catlike Coding (`unity_ccfont.py`): ghép thêm chữ Việt vào ảnh và bảng chữ. Font TMP (`unity_tmp.py`): font nào cả chuỗi dự phòng thiếu chữ Việt thì thêm font động cùng file có nguồn đủ chữ Việt (Roboto, Noto...) vào cuối danh sách dự phòng | DAVE (4): ghi 28.751 câu, game tải được bundle đã sửa, chữ thân hiện "Việt"; font tiêu đề Snowstorm/Apotek hiện ô vuông → đã thêm dự phòng Roboto, chờ thử; Ori (3) |
 | **Unreal** – `.locres`, FText | Chung | `.locres` + FText trong asset | `Game.locres` trong `zz_GameVietsub_P.pak` | Palworld, Lies of P (3) |
 | **Unreal UE5 IoStore** | Chung | Bảng chữ đa ngôn ngữ trong package `.ucas` | Container vá `zz_GameVietsub_P.utoc/.ucas` + `.pak` rỗng v11 (package đã sửa, đúng mã chunk của game) | PUKEY (5): 1.371 câu, ra chữ trong game; bộ ghi dựng lại gói Việt hóa cộng đồng trùng từng byte |
 | **Godot** – `.translation` trong `.pck` | Chung | `.pck` | Nối bản mới vào cuối `.pck` (sao lưu). Font: Godot 4 tự mượn font hệ thống cho chữ thiếu (không cần sửa font) | Buckshot Roulette (5): 377 câu, menu "Việt START" hiện đủ dấu |
@@ -569,7 +569,9 @@ Hai bài học khi thử trong game (PUKEY, 12/2026):
    bộ lọc riêng lẻ.
 3. ~~Ghi gói IoStore UE5~~ (đã làm, ra chữ trong PUKEY). Còn: FText trong package IoStore vẫn ghi qua Game.locres;
    container nén (Oodle) không cần vì gói vá để không nén.
-4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Palworld, Ori, Buckshot Roulette.
+4. Thử trong game (lên mức 5): Witcher 3, DST, DAVE, Buckshot Roulette.
+   - Đã xem ngày 24/12/2026: Ori and the Blind Forest bản thường (menu, tùy chọn) hiện đủ dấu nhờ `unity_ccfont.py`; chữ trong màn chơi chưa xem. Nhãn một từ (Settings, Resolution...) đọc bằng `language_labels()` trong `unity.py`: bản ghi có từ 5 ngôn ngữ liền nhau.
+   - Không cần dịch, có tiếng Việt chính thức: Palworld, The Past Within, Servant of the Lake. Ori Definitive Edition đã có bản Việt hóa cài sẵn. Kiểm tra điều này trước khi ghi thử.
 5. Font: độ dày nét (vifont `unit`) lấy nhỏ nhất giữa dấu chấm và bề ngang thân chữ l/I ở giữa thân (TalkFont của
    Dark Souls có chấm tròn to gấp đôi nét, tính theo chấm thì dấu nặng, móc ư lệch xa). Móc ư/ơ dựng từ nháy cong `’` trước, nhô ra ngoài mép phải chữ (dán đè vào nét thì
    nhìn như chữ không dấu, thấy rõ ở font serif Cardo của Hades II). Font điểm ảnh rất nhỏ vẫn khó thấy móc.

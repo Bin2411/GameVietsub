@@ -15,6 +15,7 @@ Việt (font khác trong game hoặc Noto): vẽ chữ có dấu và chữ gốc
 """
 from __future__ import annotations
 
+import functools
 import io
 import math
 import struct
@@ -198,6 +199,7 @@ class Donor:
         from PIL import ImageFont
         self.font = ImageFont.truetype(io.BytesIO(data), size)
         self.size = size
+        self.marks = functools.lru_cache(maxsize=None)(self.marks)      # nhiều font dùng chung một bộ dấu
 
     def render(self, ch: str):
         from PIL import Image, ImageDraw
@@ -395,10 +397,16 @@ class Builder:
         return new, quad, g, extra_top
 
 
-def add_vietnamese(f: BinFnt, donor_ttf: bytes, chars: str = VI, log=lambda m: None) -> list[str]:
+@functools.lru_cache(maxsize=2)
+def _donor(data: bytes) -> Donor:
+    return Donor(data)
+
+
+def add_vietnamese(f: BinFnt, donor_ttf: bytes, chars: str = VI, log=lambda m: None, spread: float = 8.0) -> list[str]:
     """Thêm chữ Việt còn thiếu vào font (sửa tại chỗ). Trả về các chữ đã thêm."""
-    donor = Donor(donor_ttf)
+    donor = _donor(donor_ttf)
     bld = Builder(f, donor)
+    bld.spread = spread
     made = []
     for ch in chars:
         if f.cmap[ord(ch)]:

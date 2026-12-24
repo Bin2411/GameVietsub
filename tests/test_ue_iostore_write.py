@@ -132,7 +132,7 @@ MOD = PAKS / "zzz_Pukey_ReviewedVI_P.utoc"
 
 def test_rebuilds_community_container_byte_for_byte(tmp_path):
     """Dựng lại gói Việt hóa cộng đồng (chỉ đọc) từ chính các package của nó: phải trùng từng byte."""
-    if not MOD.exists():
+    if not (MOD.exists() and (PAKS / "PUKEY_GODDESS_SHOT_TRICK-Windows.utoc").exists()):
         pytest.skip("không có gói mẫu trên máy")
     root = PAKS.parents[2]
     m = io.read_toc(MOD)
