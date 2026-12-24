@@ -106,3 +106,22 @@ def test_patch_env_keeps_mipmaps():
     h, out = t.tree["m_Height"], t.tree["image data"]
     assert out == cc.with_mips(out[:W * h], W, h)[0] and t.tree["m_CompleteImageSize"] == len(out)
     assert ord("ệ") in {c[0] for c in cc.parse(o.raw).other}
+
+
+def test_marks_follow_thin_strokes():
+    """Font nét mảnh (lời kể của Ori): dấu phải mảnh theo, móc ơ không bị hở khỏi chữ."""
+    raw, alpha = _raw("HxlaeouydAEOUYDé")
+    thin = bytes(max(0, a - 30) for a in alpha)                # bớt khoảng 0,7 px mỗi bên nét
+
+    def area(img, ch):
+        f = cc.parse(raw)
+        out, h, made = cc.add_vietnamese(f, img, W, H, NOTO.read_bytes())
+        u0, u1, v0, v1 = next(c[1] for c in f.ascii + f.other if c[0] == ord(ch))[:4]
+        box = [[out[y * W + x] > 128 for x in range(round(u0 * W), round(u1 * W))]
+               for y in range(round(v0 * h), round(v1 * h))]
+        return box
+    dot = lambda box: min(len(c) for c in binfnt._components(box))
+    assert 0 < dot(area(thin, "ẹ")) < 0.85 * dot(area(alpha, "ẹ"))
+    parts = lambda ch: len(binfnt._components(area(thin, ch)))
+    for ch in "ơđĐ":                                            # không thêm mảnh rời nào so với chữ gốc
+        assert parts(ch) <= parts(binfnt.base_of(ch)), ch

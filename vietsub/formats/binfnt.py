@@ -23,6 +23,7 @@ import unicodedata
 from dataclasses import dataclass, field
 
 INF = 1e20
+THIN = 0.85                 # nét font mảnh hơn nét dấu dưới mức này thì làm mảnh dấu
 NAN = float("nan")
 VI = ("àáảãạăằắẳẵặâầấẩẫậèéẻẽẹêềếểễệìíỉĩịòóỏõọôồốổỗộơờớởỡợùúủũụưừứửữựỳýỷỹỵđ"
       "ÀÁẢÃẠĂẰẮẲẴẶÂẦẤẨẪẬÈÉẺẼẸÊỀẾỂỄỆÌÍỈĨỊÒÓỎÕỌÔỒỐỔỖỘƠỜỚỞỠỢÙÚỦŨỤƯỪỨỬỮỰỲÝỶỸỴĐ")
@@ -200,6 +201,7 @@ class Donor:
         self.font = ImageFont.truetype(io.BytesIO(data), size)
         self.size = size
         self.marks = functools.lru_cache(maxsize=None)(self.marks)      # nhiều font dùng chung một bộ dấu
+        self.render = functools.lru_cache(maxsize=32)(self.render)
 
     def render(self, ch: str):
         from PIL import Image, ImageDraw
@@ -207,6 +209,13 @@ class Donor:
         img = Image.new("L", (s * 2, s * 2), 0)
         ImageDraw.Draw(img).text((s // 2, int(s * 1.4)), ch, font=self.font, fill=255, anchor="ls")
         return _mask(img)
+
+    @functools.cached_property
+    def stem(self) -> float:
+        """Độ dày nét đứng (px vẽ), đo giữa chữ l."""
+        m = self.render("l")
+        _x0, y0, _x1, y1 = _bbox(m)
+        return float(sum(m[(y0 + y1) // 2]))
 
     def marks(self, ch: str, base: str):
         """-> (khung chữ gốc, các thành phần dấu [(mặt nạ, x0, y0)]) trong tọa độ ảnh vẽ."""
@@ -230,6 +239,34 @@ class Donor:
             m = [[c[y][x] and (diff[y][x] or not b[y][x]) for x in range(x0, x1)] for y in range(y0, y1)]
             out.append((m, x0, y0))
         return bb, out
+
+
+def _half_stroke(sd: list[list[float]]) -> float:
+    """Nửa độ dày nét (px): trung vị độ sâu dọc theo sống nét (điểm sâu nhất so với các điểm kề)."""
+    ridge = []
+    for y in range(1, len(sd) - 1):
+        for x in range(1, len(sd[0]) - 1):
+            v = sd[y][x]
+            if v < 0 and v <= min(sd[y - 1][x], sd[y + 1][x], sd[y][x - 1], sd[y][x + 1]):
+                ridge.append(-v)
+    ridge.sort()
+    return ridge[len(ridge) // 2] if ridge else 0.0
+
+
+def _thin(big: list[list[bool]], base: list[list[bool]], ox: int, oy: int, ratio: float) -> list[list[float]]:
+    """Trường khoảng cách của dấu sau khi làm nét mảnh còn `ratio` lần. Dấu dính vào chữ gốc (móc ơ ư, gạch đ) được nối
+    thêm một đoạn vào chữ gốc trước khi làm mảnh để không bị hở. (ox, oy): gốc của `big` trong ảnh vẽ."""
+    sd = sdf(big)
+    delta = _half_stroke(sd) * (1 - ratio)
+    k = delta + 1
+    near = [(x, y, sd[y][x]) for y in range(len(big)) for x in range(len(big[0]))
+            if 0 < sd[y][x] <= k and 0 <= y + oy < len(base) and 0 <= x + ox < len(base[0]) and base[y + oy][x + ox]]
+    if any(d <= 1 for _x, _y, d in near):
+        big = [row[:] for row in big]
+        for x, y, _d in near:
+            big[y][x] = True
+        sd = sdf(big)
+    return [[v + delta for v in row] for row in sd]
 
 
 # ------------------------------------------------------------------ ghép chữ vào atlas
@@ -303,6 +340,19 @@ class Builder:
             return None
         return ia[3] - ia[1], idb[3] - idb[1]
 
+    @functools.cached_property
+    def stem(self) -> float | None:
+        """Độ dày nét đứng của font (px atlas), đo giữa chữ l; None nếu không đo được."""
+        b = self.base("l")
+        ink = _ink(b[0]) if b else None
+        if not ink:
+            return None
+        row = [self.spread if math.isnan(v) else v for v in b[0].data[(ink[1] + ink[3]) // 2]]
+        width = 0.0
+        for a, c in zip(row, row[1:]):                    # phần âm (trong nét) của từng đoạn, nội suy ở mép
+            width += 1.0 if a < 0 and c < 0 else min(a, c) / (min(a, c) - max(a, c)) if (a < 0) != (c < 0) else 0.0
+        return width or None
+
     def build(self, ch: str):
         """-> (Cell mới, đỉnh quad mới [x0,y0,x1,y1] theo em, bản ghi chữ gốc, độ cao thêm phía trên theo em)."""
         bch = base_of(ch)
@@ -331,7 +381,8 @@ class Builder:
         dcx, acx = (dx0 + dx1) / 2, (ax0 + ax1) / 2
         dcy = (dy0 + dy1) / 2
         pad = int(self.spread) + 1
-        placed = []                                        # (mặt nạ, ox, oy): px ô gốc = ox + x*s
+        ratio = self.stem / (self.d.stem * s) if self.stem else 1.0      # font mảnh: dấu cũng phải mảnh theo
+        placed = []                                        # (mặt nạ, ox, oy, mx0, my0): px ô gốc = ox + x*s
         for m, mx0, my0 in comps:
             h, w = len(m), len(m[0])
             cx, cy = mx0 + w / 2, my0 + h / 2
@@ -346,11 +397,15 @@ class Builder:
                 oy = ay1 + (my0 - dy1) * s
             else:
                 oy = ay0 + (my0 - dy0) * s
-            placed.append((m, ox, oy))
+            placed.append((m, ox, oy, mx0, my0))
+        if ratio < THIN and ch in "đĐ" and len(placed) > 1:  # hai đầu gạch cách nhau bởi nét dày của font mẫu: nối liền
+            left, right = min(placed, key=lambda q: q[1]), max(placed, key=lambda q: q[1])
+            n = round((right[1] - left[1]) / s) + len(right[0][0])
+            placed = [([[True] * n for _ in left[0]], *left[1:])]
         # ô mới = ô gốc ∪ vùng dấu (+ lề trường khoảng cách)
         H0, W0 = len(cell.data), len(cell.data[0])
         nx0, ny0, nx1, ny1 = 0.0, 0.0, float(W0), float(H0)
-        for m, ox, oy in placed:
+        for m, ox, oy, mx0, my0 in placed:
             nx0 = min(nx0, ox - pad)
             ny0 = min(ny0, oy - pad)
             nx1 = max(nx1, ox + len(m[0]) * s + pad)
@@ -362,13 +417,13 @@ class Builder:
         for y in range(H0):
             row = cell.data[y]
             data[y - T][-L:-L + W0] = row
-        for m, ox, oy in placed:
+        for m, ox, oy, mx0, my0 in placed:
             pd = int(math.ceil(pad / s))
             mh, mw = len(m), len(m[0])
             big = [[False] * (mw + 2 * pd) for _ in range(mh + 2 * pd)]
             for y in range(mh):
                 big[y + pd][pd:pd + mw] = m[y]
-            sd = sdf(big)
+            sd = _thin(big, self.d.render(dbase), mx0 - pd, my0 - pd, ratio) if ratio < THIN else sdf(big)
             bh, bw = len(big), len(big[0])
             # vùng px ô mới
             gx0, gy0 = ox - pd * s, oy - pd * s

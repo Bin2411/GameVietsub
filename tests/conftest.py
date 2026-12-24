@@ -1,4 +1,5 @@
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -7,6 +8,18 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "tests"))
+
+# Chặn mạng cho cả phiên test, kể cả luồng nền còn chạy sau khi test của nó đã xong (monkeypatch lúc đó đã gỡ).
+_getaddrinfo = socket.getaddrinfo
+
+
+def _local_only(host, *args, **kwargs):
+    if host in (None, "", "localhost", "127.0.0.1", "::1"):
+        return _getaddrinfo(host, *args, **kwargs)
+    raise OSError("mạng bị tắt trong test")
+
+
+socket.getaddrinfo = _local_only
 
 
 @pytest.fixture(autouse=True)
