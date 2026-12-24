@@ -67,11 +67,60 @@ class BackupManager:
             self._save()
         return e.get("tail_from", path.stat().st_size)
 
+    def backup_ranges(self, path: Path, ranges: list[tuple[int, int]]) -> None:
+        """Cho file lớn bị GHI ĐÈ TẠI CHỖ vài đoạn, cỡ file không đổi (cas của Frostbite): chỉ giữ các đoạn (vị trí,
+        độ dài) gốc. Đoạn đã giữ từ lần trước thì không ghi đè; các đoạn phải trùng khít hoặc rời nhau."""
+        rel = self._rel(path)
+        e = self.manifest["files"].setdefault(rel, {"existed": True, "time": time.time(),
+                                                     "size": path.stat().st_size, "ranges": {}})
+        have = {(int(o), r["size"]) for o, r in e["ranges"].items()}
+        with open(path, "rb") as f:
+            for off, size in ranges:
+                if (off, size) in have:
+                    continue
+                if any(off < o + n and o < off + size for o, n in have):
+                    raise ValueError(f"đoạn sao lưu chồng nhau trong {rel}")
+                f.seek(off)
+                dst = self.files_dir / f"{rel}.{off}.part"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_bytes(f.read(size))
+                have.add((off, size))
+                e["ranges"][str(off)] = {"size": size}
+        self._save()
+
+    @staticmethod
+    def _range_sha(path: Path, off: int, size: int) -> str:
+        with open(path, "rb") as f:
+            f.seek(off)
+            return hashlib.sha256(f.read(size)).hexdigest()
+
+    def _restore_ranges(self, rel: str, e: dict, log) -> bool:
+        target = self.root / rel
+        parts = {int(o): (r, self.files_dir / f"{rel}.{o}.part") for o, r in e["ranges"].items()}
+        same = target.exists() and target.stat().st_size == e["size"] and all(
+            self._range_sha(target, o, r["size"]) in (r.get("written_sha"), hashlib.sha256(p.read_bytes()).hexdigest())
+            for o, (r, p) in parts.items())
+        if not same:
+            at = None
+            for o in parts:
+                at = self._stale(f"{rel}.{o}.part", {**e["ranges"][str(o)], "offset": o})
+            log(f"Bỏ qua {rel}: file đã thay đổi sau khi Việt hóa (có thể do game cập nhật). "
+                f"Các đoạn gốc vẫn giữ tại {at}.")
+            return False
+        with open(target, "r+b") as f:
+            for o, (_r, p) in parts.items():
+                f.seek(o)
+                f.write(p.read_bytes())
+        return True
+
     def record_written(self, path: Path) -> None:
         rel = self._rel(path)
         if rel in self.manifest["files"]:
             e = self.manifest["files"][rel]
-            if "tail_from" in e:
+            if "ranges" in e:
+                for o, r in e["ranges"].items():
+                    r["written_sha"] = self._range_sha(path, int(o), r["size"])
+            elif "tail_from" in e:
                 e["written_size"] = path.stat().st_size
             else:
                 e["written_sha"] = sha256(path) if path.exists() else None
@@ -108,6 +157,13 @@ class BackupManager:
         kept = {}
         for rel, e in list(self.manifest["files"].items()):
             target = self.root / rel
+            if "ranges" in e:                     # ghi đè tại chỗ: trả lại từng đoạn
+                if self._restore_ranges(rel, e, log):
+                    ok += 1
+                else:
+                    skipped += 1
+                del self.manifest["files"][rel]
+                continue
             if "tail_from" in e:                  # chỉ nối thêm vào cuối: cắt về kích thước gốc
                 if not target.exists() or target.stat().st_size != e.get("written_size", target.stat().st_size):
                     kept_at = self._stale(rel + ".head", e) if e.get("head") else None

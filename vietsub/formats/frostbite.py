@@ -20,18 +20,21 @@ Dữ liệu trong cas: các khối, mỗi khối u32 BE (cờ << 24 | cỡ gốc
     u16 BE cỡ nén.
 
 Bảng chữ (res `.../localization/...` trong `loctext/<mã>.toc`), little-endian:
-    header 0x2C byte (u32 0, u32 phiên bản, u32 băm, u32 số mục, 2 × u32, u32 số câu, 4 × u32)
+    header 0x2C byte (u32 số thứ tự ngôn ngữ, u32 phiên bản, u32 băm, u32 số mục, 2 × u32, u32 số câu, 4 × u32)
     số mục × (u32 số thứ tự câu, u32 mã câu, u64 0)
     số câu × (u32 số thứ tự, u32 độ dài kể cả byte 0, UTF-8 kết thúc 0)
 Font giao diện: res TTF thô (kiểu 0x063994C5) trong các bundle có "font" ở tên.
 
-Ghi (không thêm/bớt byte trong toc, không đổi cas id): dữ liệu mới (nén zstd) và bản kê bundle mới (cỡ gốc + SHA1
-mới) được NỐI vào cuối đúng file cas mục đó đang trỏ tới; toc chỉ đổi vị trí/cỡ. Game không kiểm chữ ký toc (Frosty
-Mod Manager cũng sửa toc tại chỗ). Sao lưu: toc chép nguyên, cas sao lưu kiểu "chỉ nối" (khôi phục = cắt về cỡ gốc).
+Ghi: KHÔNG sửa toc (có chữ ký RSA; toc bị sửa thì Dead Space sập ngay khi mở). Dữ liệu mới được ghi đè tại chỗ trong cas,
+đúng vị trí và đúng cỡ nén cũ: nén zstd mức cao, phần thừa lấp bằng khung zstd bỏ qua được (skippable frame) trong
+khối; bản kê bundle (nằm trong cas, không ký) sửa cỡ gốc + SHA1. Bản dịch không vừa ô thì bỏ trống các câu chỉ có ở
+bảng tiếng Anh (chữ nội bộ, không ngôn ngữ nào khác có). Font bỏ hinting cho vừa; không vừa thì giữ font gốc.
+Sao lưu: chỉ giữ các đoạn bị ghi đè (BackupManager.backup_ranges).
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import struct
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -244,19 +247,52 @@ def decompress(raw: bytes) -> bytes:
     return bytes(out)
 
 
-def compress(data: bytes) -> bytes:
+class DoesNotFit(ValueError):
+    """Dữ liệu nén mức cao nhất vẫn lớn hơn ô cũ trong cas."""
+
+
+def compress(data: bytes, level: int = 9) -> bytes:
+    return b"".join(struct.pack(">IHH", n, t, len(c)) + c for n, t, c in _blocks(data, level))
+
+
+def _blocks(data: bytes, level: int) -> list[tuple[int, int, bytes]]:
     from compression import zstd
-    out = bytearray()
+    out = []
     for i in range(0, len(data), BLOCK):
         raw = data[i:i + BLOCK]
-        c = zstd.compress(raw, level=9)
+        c = zstd.compress(raw, level=level)
         if len(c) <= 0xFFFF:
-            out += struct.pack(">IHH", len(raw), 0x0F70, len(c)) + c
+            out.append((len(raw), 0x0F70, c))
         else:                                         # không nén được: khối thô nhỏ hơn (cỡ vừa u16)
-            for j in range(0, len(raw), 0x8000):
-                r = raw[j:j + 0x8000]
-                out += struct.pack(">IHH", len(r), 0x0070, len(r)) + r
-    return bytes(out)
+            out += [(len(raw[j:j + 0x8000]), 0x0070, raw[j:j + 0x8000]) for j in range(0, len(raw), 0x8000)]
+    return out
+
+
+def compress_to(data: bytes, slot: int) -> bytes:
+    """Nén vừa khít `slot` byte: mức nén thấp nhất còn vừa, phần thừa là skippable frame cuối khối zstd."""
+    best = None
+    for level in (3, 6, 9, 12, 15, 17, 19, 20, 21, 22):
+        blocks = _blocks(data, level)
+        size = sum(8 + len(c) for _, _, c in blocks)
+        best = size if best is None else min(best, size)
+        pad = slot - size
+        if pad == 0:
+            return b"".join(struct.pack(">IHH", n, t, len(c)) + c for n, t, c in blocks)
+        if pad < 8:
+            continue
+        for k, (n, t, c) in enumerate(blocks):
+            take = min(pad, 0xFFFF - len(c))
+            if t != 0x0F70 or take < 8:
+                continue
+            if 0 < pad - take < 8:                    # khung kế tiếp cần tối thiểu 8 byte
+                take -= 8
+                if take < 8:
+                    continue
+            blocks[k] = (n, t, c + struct.pack("<II", 0x184D2A50, take - 8) + b"\0" * (take - 8))
+            pad -= take
+            if pad == 0:
+                return b"".join(struct.pack(">IHH", n, t, len(c)) + c for n, t, c in blocks)
+    raise DoesNotFit(f"cần {best} byte, ô cũ chỉ có {slot}")
 
 
 # ------------------------------------------------------------------ bản kê bundle
@@ -323,7 +359,7 @@ def parse_loc(b: bytes) -> LocTable:
     h = struct.unpack_from("<11I", b, 0)
     n, m = h[3], h[6]
     p = 0x2C
-    if h[0] != 0 or p + 16 * n > len(b):
+    if h[0] > 0xFF or p + 16 * n > len(b):           # h[0] = số thứ tự ngôn ngữ (en 0, fr 1, de 2...)
         raise ValueError("không phải bảng chữ Frostbite")
     ents = [struct.unpack_from("<IIQ", b, p + 16 * i) for i in range(n)]
     p += 16 * n
@@ -420,50 +456,66 @@ def font_res(lay: Layout) -> list[tuple[ResRef, str]]:
 
 
 # ------------------------------------------------------------------ ghi
-def apply_changes(lay: Layout, changes: list[tuple[ResRef, bytes]], backup, log=lambda m: None) -> int:
-    """changes: (res, dữ liệu gốc mới). Nối dữ liệu nén + bản kê mới vào cuối cas đang dùng, sửa toc tại chỗ."""
+def find_refs(lay: Layout, keys: set[tuple]) -> list[tuple[Bundle, int]]:
+    """Mọi mục (bundle, số thứ tự) trong mọi toc đang trỏ tới các ô cas `keys` = (cid, vị trí, cỡ)."""
+    out = []
+    for toc in lay.tocs():
+        try:
+            bundles = read_toc(toc.read_bytes())
+        except (OSError, ValueError, struct.error, IndexError):
+            continue
+        out += [(b, k) for b in bundles for k, e in enumerate(b.entries) if k and (e.cid, e.off, e.size) in keys]
+    return out
+
+
+def apply_changes(lay: Layout, changes: dict[tuple, tuple[int, bytes]], backup) -> int:
+    """changes: (cid, vị trí, cỡ) → (cỡ gốc mới, dữ liệu nén dài đúng bằng cỡ cũ). Ghi đè tại chỗ, toc giữ nguyên."""
     if not changes:
         return 0
-    tocs: dict[Path, bytearray] = {}
-    stored: dict[tuple, tuple[int, int, bytes]] = {}  # cùng nguồn (vd. font dùng chung) → cùng chỗ mới
-    manifests: dict[tuple[Path, int], tuple[Bundle, Manifest]] = {}
-    tails: set[Path] = set()
-
-    def append(cid, data: bytes) -> int:
-        path = lay.cas_path(cid)
-        if path not in tails:
-            backup.backup_tail(path)
-            tails.add(path)
+    writes: dict[Path, dict[int, bytes]] = {}
+    for (cid, off, size), (_n, blob) in changes.items():
+        if len(blob) != size:
+            raise ValueError("dữ liệu mới phải đúng cỡ ô cũ")
+        writes.setdefault(lay.cas_path(cid), {})[off] = blob
+    mans: dict[tuple, Manifest] = {}
+    for b, k in find_refs(lay, set(changes)):         # một ô có thể dùng chung cho nhiều bundle
+        e, m0 = b.entries[k], b.entries[0]
+        mk = (m0.cid, m0.off, m0.size)
+        if mk not in mans:
+            mans[mk] = read_manifest(read_cas(lay.cas_path(m0.cid), m0.off, m0.size))
+        m = mans[mk]
+        i = k - 1 - len(m.ebx)
+        if not 0 <= i < len(m.res):
+            raise ValueError("ô dữ liệu không phải res")
+        m.set_res(i, *changes[(e.cid, e.off, e.size)])
+    for (cid, off, _size), m in mans.items():
+        writes.setdefault(lay.cas_path(cid), {})[off] = bytes(m.raw)
+    for path, parts in writes.items():                # sao lưu hết rồi mới ghi
+        backup.backup_ranges(path, [(o, len(d)) for o, d in parts.items()])
+    for path, parts in writes.items():
         with open(path, "r+b") as f:
-            f.seek(0, 2)
-            f.write(b"\0" * ((-f.tell()) % 16))
-            pos = f.tell()
-            f.write(data)
-        return pos
-
-    for r, raw in changes:
-        if r.toc not in tocs:
-            backup.backup(r.toc)
-            tocs[r.toc] = bytearray(r.toc.read_bytes())
-        e = r.entry
-        key = (e.cid, e.off, e.size)
-        if key not in stored:
-            blob = compress(raw)
-            stored[key] = (append(e.cid, blob), len(raw), blob)
-        pos, n, blob = stored[key]
-        struct.pack_into(">II", tocs[r.toc], e.pos, pos, len(blob))
-        r.man.set_res(r.index, n, blob)
-        manifests[(r.toc, r.bundle.off)] = (r.bundle, r.man)
-    for (toc, _), (b, m) in manifests.items():
-        e = b.entries[0]
-        pos = append(e.cid, bytes(m.raw))
-        struct.pack_into(">II", tocs[toc], e.pos, pos, len(m.raw))
-    for toc, d in tocs.items():
-        toc.write_bytes(bytes(d))
-        backup.record_written(toc)
-    for p in tails:
-        backup.record_written(p)
+            for o, d in parts.items():
+                f.seek(o)
+                f.write(d)
+        backup.record_written(path)
     return len(changes)
+
+
+def slim_font(data: bytes) -> bytes:
+    """Bỏ hinting và bảng phụ (hdmx, VDMX, DSIG, tên glyph) để font đã thêm chữ Việt vừa ô cũ; giữ mọi ký tự."""
+    from fontTools import subset
+    from fontTools.ttLib import TTFont
+    f = TTFont(io.BytesIO(data))
+    o = subset.Options()
+    o.hinting, o.glyph_names, o.notdef_outline = False, False, True
+    o.layout_features, o.name_IDs, o.name_languages = ["*"], ["*"], ["*"]
+    o.drop_tables += ["VDMX", "hdmx", "LTSH"]
+    s = subset.Subsetter(o)
+    s.populate(unicodes=list(f.getBestCmap()))
+    s.subset(f)
+    out = io.BytesIO()
+    f.save(out)
+    return out.getvalue()
 
 
 class FrostbiteHandler(Handler):
@@ -474,7 +526,19 @@ class FrostbiteHandler(Handler):
     def __init__(self, root: Path):
         self.root = Path(root)
         self.lay = Layout(root)
-        self.pending: list[tuple[ResRef, bytes]] = []
+        self.pending: list[tuple[ResRef, LocTable]] = []
+        self._shipped: set[int] | None = None
+
+    def shipped_ids(self) -> set[int]:
+        """Mã câu có trong bảng chữ của ít nhất một ngôn ngữ khác (rỗng = không biết)."""
+        if self._shipped is None:
+            self._shipped = set()
+            d = self.lay.root / "Data" / self.lay.platform
+            for p in sorted(d.rglob("*.toc")):
+                if "text" in p.parent.name.lower() and p.stem.lower() != "en" and is_binary_toc(p):
+                    for _r, t in self.tables(p):
+                        self._shipped |= {sid for _k, sid, _ in t.entries}
+        return self._shipped
 
     def tables(self, toc: Path) -> list[tuple[ResRef, LocTable]]:
         out = []
@@ -489,10 +553,14 @@ class FrostbiteHandler(Handler):
         units = []
         for r, t in self.tables(path):
             ids: dict[int, int] = {}
+            ship = self.shipped_ids()
+            used = {k for k, sid, _ in t.entries if sid in ship} if ship else None
             for k, sid, _ in t.entries:
                 ids.setdefault(k, sid)
             tab = r.man.res[r.index][0].rsplit("/", 1)[-1]
             for i, s in enumerate(t.strings):
+                if used is not None and i not in used:    # chữ nội bộ, không ngôn ngữ nào khác có
+                    continue
                 if s.strip() and is_translatable(s) and not s.startswith("ID_"):
                     units.append(TextUnit(Path(path), f"{tab}:{i}", s, context=f"{tab} #{ids.get(i, i)}"))
         return units
@@ -504,43 +572,67 @@ class FrostbiteHandler(Handler):
             if new == t.strings:
                 continue
             t.strings = new
-            self.pending.append((r, build_loc(t)))
+            self.pending.append((r, t))
             changed = True
         return changed
 
+    def _fit_table(self, t: LocTable, slot: int, log) -> tuple[int, bytes]:
+        raw = build_loc(t)
+        try:
+            return len(raw), compress_to(raw, slot)
+        except DoesNotFit:
+            ship = self.shipped_ids()
+            if not ship:
+                raise
+        used = {k for k, sid, _ in t.entries if sid in ship}
+        slim = LocTable(t.head, t.entries, [s if i in used else "" for i, s in enumerate(t.strings)])
+        raw = build_loc(slim)
+        blob = compress_to(raw, slot)
+        log(f"Frostbite: bỏ trống {len(t.strings) - len(used)} câu nội bộ để bản dịch vừa ô cũ.")
+        return len(raw), blob
+
     def finalize(self, backup, log=lambda m: None) -> int:
-        n = apply_changes(self.lay, self.pending, backup, log)
-        if n:
-            log(f"Frostbite: đã nối {n} bảng chữ vào cas và sửa toc.")
+        changes = {}
+        for r, t in self.pending:
+            e = r.entry
+            try:
+                changes[(e.cid, e.off, e.size)] = self._fit_table(t, e.size, log)
+            except DoesNotFit as ex:
+                log(f"Frostbite: bản dịch quá dài, KHÔNG ghi bảng chữ ({ex}).")
         self.pending.clear()
+        n = apply_changes(self.lay, changes, backup)
+        if n:
+            log(f"Frostbite: đã ghi {n} bảng chữ vào cas (toc giữ nguyên).")
         return n + self.patch_fonts(backup, log)
 
     def patch_fonts(self, backup, log=lambda m: None) -> int:
         from . import ttf_vi
-        done: dict[tuple, bytes | None] = {}
-        changes = []
+        changes: dict[tuple, tuple[int, bytes]] = {}
+        seen = set()
         for r, name in font_res(self.lay):
             e = r.entry
             key = (e.cid, e.off, e.size)
-            if key not in done:
-                done[key] = None
-                try:
-                    data = read_res(self.lay, r)
-                except (OSError, KeyError, ValueError):
-                    continue
+            if key in seen:
+                continue
+            seen.add(key)
+            short = name.rsplit("/", 1)[-1]
+            try:
+                data = read_res(self.lay, r)
                 if not ttf_vi.is_latin_text_font(data) or not ttf_vi.missing(data):
                     continue
-                try:
-                    new, added, _failed = ttf_vi.add_vietnamese(data)
-                except Exception as ex:                # font lạ: bỏ qua, không làm hỏng cả lượt ghi
-                    log(f"Font {name.rsplit('/', 1)[-1]}: không thêm được chữ Việt ({ex})")
+                new, added, _failed = ttf_vi.add_vietnamese(data)
+                if not added:
                     continue
-                if added:
-                    done[key] = new
-                    log(f"Font {name.rsplit('/', 1)[-1]}: thêm {len(added)} chữ tiếng Việt")
-            if done[key]:
-                changes.append((r, done[key]))
-        return apply_changes(self.lay, changes, backup, log)
+                new = slim_font(new)
+                changes[key] = (len(new), compress_to(new, e.size))
+            except DoesNotFit as ex:
+                log(f"Font {short}: giữ nguyên, bản có chữ Việt không vừa ô ({ex}).")
+                continue
+            except Exception as ex:                    # font lạ: bỏ qua, không làm hỏng cả lượt ghi
+                log(f"Font {short}: không thêm được chữ Việt ({ex})")
+                continue
+            log(f"Font {short}: thêm {len(added)} chữ tiếng Việt")
+        return apply_changes(self.lay, changes, backup)
 
 
 def is_frostbite(root: Path) -> bool:

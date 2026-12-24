@@ -1,10 +1,13 @@
 """Frostbite (mục lục nhị phân + cas): dữ liệu tổng hợp, không cần game thật."""
 import hashlib
 import io
+import os
 import struct
 from pathlib import Path
 
-from vietsub.backup import BackupManager, sha256
+import pytest
+
+from vietsub.backup import BackupManager
 from vietsub.formats import frostbite as fb
 
 PKG = "streaminginstall/basepackage"
@@ -160,7 +163,7 @@ def _latin_font():
 STRINGS = ["Find the Thermite", "Open the Hangar Door", "ID_CREDITS_TEAM", "Get to Safety"]
 
 
-def make_game(root: Path, font: bytes | None = None) -> Path:
+def make_game(root: Path, font: bytes | None = None, fr_ids=None, strings=STRINGS) -> Path:
     data = root / "Data"
     w = data / "Win32"
     (w / "loctext").mkdir(parents=True)
@@ -174,20 +177,26 @@ def make_game(root: Path, font: bytes | None = None) -> Path:
         o = len(cas)
         cas.extend(b)
         return o, len(b)
-    loc = _loc(STRINGS)
-    stored = fb.compress(loc)
+    loc = _loc(strings)
+    stored = fb.compress_to(loc, len(fb.compress(loc)) + 400)      # ô có chỗ cho bản dịch
     m = _manifest([], [("game/localization/texttable/en/globalmaster", len(loc), 0x5E862E05, 0x99, stored)])
     mo = put(m)
     lo = put(stored)
     bundles = [("win32/loctext/en/text", [(cid, *mo), (cid, *lo)])]
     (w / "loctext" / "en.toc").write_bytes(_toc(bundles))
+    if fr_ids:
+        fr = _loc(["Texte"] * len(fr_ids), fr_ids)
+        fs = fb.compress(fr)
+        a = put(_manifest([], [("game/localization/texttable/fr/x", len(fr), 0x5E862E05, 0x98, fs)]))
+        (w / "loctext" / "fr.toc").write_bytes(_toc([("win32/loctext/fr/text", [(cid, *a), (cid, *put(fs))])]))
     if font is not None:
         ebx = b"RIFF" + b"\0" * 60
-        fs = fb.compress(font)
+        fs = fb.compress_to(font, len(fb.compress(font)) + 30000)
         m2 = _manifest([("game/ui/fonts/f", len(ebx), ebx)], [("game/ui/fonts/f", len(font), fb.FONT_RES, 7, fs)])
         a, b2, c = put(m2), put(ebx), put(fs)
-        (w / "ui.toc").write_bytes(_toc([("win32/game/ui/fontconfiguration_english",
-                                          [(cid, *a), (cid, *b2), (cid, *c)])]))
+        a2 = put(m2)
+        (w / "ui.toc").write_bytes(_toc([(f"win32/game/ui/fontconfiguration_{n}", [(cid, *x), (cid, *b2), (cid, *c)])
+                                         for n, x in (("english", a), ("french", a2))]))
     (cas_dir / "cas_02.cas").write_bytes(bytes(cas))
     return root
 
@@ -198,7 +207,7 @@ def test_huffman_names_and_detect(tmp_path):
     assert fb.is_frostbite(root)
     assert not fb.is_frostbite(tmp_path)
     names = [b.name for b in fb.read_toc((root / "Data/Win32/ui.toc").read_bytes())]
-    assert names == ["win32/game/ui/fontconfiguration_english"]
+    assert names == ["win32/game/ui/fontconfiguration_english", "win32/game/ui/fontconfiguration_french"]
     bs = fb.read_toc((root / "Data/Win32/loctext/en.toc").read_bytes())
     assert bs[0].name == "win32/loctext/en/text" and [e.cid for e in bs[0].entries] == [(0, 0, 7, 2)] * 2
 
@@ -221,36 +230,84 @@ def test_compress_blocks_roundtrip():
     assert fb.decompress(fb.compress(raw)) == raw
 
 
-def test_write_appends_and_restores(tmp_path):
+def test_compress_to_fills_slot_exactly():
+    raw = "".join(f"Câu số {i} trong bảng chữ\n" for i in range(9000)).encode()
+    need = len(fb.compress(raw, 22))
+    for slot in (need + 8, need + 9, need + 5000, need + 150000):
+        blob = fb.compress_to(raw, slot)
+        assert len(blob) == slot and fb.decompress(blob) == raw
+    with pytest.raises(fb.DoesNotFit):
+        fb.compress_to(raw, need // 2)
+
+
+def test_write_in_place_keeps_toc_and_restores(tmp_path):
     root = make_game(tmp_path / "g", font=_latin_font())
-    toc = root / "Data/Win32/loctext/en.toc"
-    cas = root / "Data/Win32" / PKG / "cas_02.cas"
-    orig_toc, orig_ui, orig_size = toc.read_bytes(), (root / "Data/Win32/ui.toc").read_bytes(), cas.stat().st_size
-    orig_head = cas.read_bytes()
+    w = root / "Data/Win32"
+    toc, cas = w / "loctext/en.toc", w / PKG / "cas_02.cas"
+    tocs = {p: p.read_bytes() for p in w.rglob("*.toc")}
+    orig = cas.read_bytes()
     bk = BackupManager("fb", root, base=tmp_path / "bk")
     h = fb.FrostbiteHandler(root)
     units = h.extract(toc)
     assert h.write(toc, units, {u.source: "Việt " + u.source for u in units})
     logs = []
     assert h.finalize(bk, logs.append) == 2           # bảng chữ + 1 font
-    assert len(toc.read_bytes()) == len(orig_toc)     # toc giữ nguyên cỡ, chỉ đổi vị trí/cỡ
-    assert cas.read_bytes()[:orig_size] == orig_head  # cas chỉ được nối thêm
+    assert {p: p.read_bytes() for p in tocs} == tocs  # toc có chữ ký: không đổi byte nào
+    assert cas.stat().st_size == len(orig) and cas.read_bytes()[:100] == orig[:100]
     h2 = fb.FrostbiteHandler(root)
     r, t = h2.tables(toc)[0]
     assert t.strings == ["Việt Find the Thermite", "Việt Open the Hangar Door", "ID_CREDITS_TEAM",
                          "Việt Get to Safety"]
     assert r.man.res[0][1] == len(fb.build_loc(t))    # cỡ gốc trong bản kê đã cập nhật
     e = r.entry
-    stored = fb.read_cas(h2.lay.cas_path(e.cid), e.off, e.size)
-    assert r.man.raw[36:56] == hashlib.sha1(stored).digest()
+    assert r.man.raw[36:56] == hashlib.sha1(fb.read_cas(cas, e.off, e.size)).digest()
     from vietsub.formats import ttf_vi
-    (fr, _), = fb.font_res(h2.lay)
-    assert ttf_vi.missing(fb.read_res(h2.lay, fr)) == []
-    assert any("Font" in m for m in logs)
-    ok, skipped = bk.restore(lambda m: None, keep_translation=False)
-    assert skipped == 0
-    assert toc.read_bytes() == orig_toc and (root / "Data/Win32/ui.toc").read_bytes() == orig_ui
-    assert cas.read_bytes() == orig_head
+    refs = fb.font_res(h2.lay)
+    assert len(refs) == 2                             # font dùng chung: bản kê của cả hai bundle đều được sửa
+    for fr, _ in refs:
+        data = fb.read_res(h2.lay, fr)
+        assert ttf_vi.missing(data) == [] and fr.man.res[0][1] == len(data)
+    assert bk.restore(lambda m: None) == (1, 0)
+    assert cas.read_bytes() == orig
+
+
+def test_too_long_translation_is_not_written(tmp_path):
+    root = make_game(tmp_path / "g")
+    cas = root / "Data/Win32" / PKG / "cas_02.cas"
+    orig, logs = cas.read_bytes(), []
+    h = fb.FrostbiteHandler(root)
+    toc = fb.loc_tocs(h.lay)[0]
+    units = h.extract(toc)
+    h.write(toc, units, {u.source: os.urandom(900).hex() for u in units})
+    assert h.finalize(BackupManager("fb", root, base=tmp_path / "bk"), logs.append) == 0
+    assert cas.read_bytes() == orig and any("KHÔNG ghi" in m for m in logs)
+
+
+def test_strings_missing_from_other_languages(tmp_path):
+    """Câu không ngôn ngữ nào khác có: không dịch, và được bỏ trống khi bản dịch không vừa ô."""
+    root = make_game(tmp_path / "g", fr_ids=[100, 101, 102])
+    h = fb.FrostbiteHandler(root)
+    toc = fb.loc_tocs(h.lay)[0]
+    assert [u.source for u in h.extract(toc)] == ["Find the Thermite", "Open the Hangar Door"]
+    (_r, t), = h.tables(toc)
+    t.strings[3] = os.urandom(3000).hex()
+    n, blob = h._fit_table(t, 600, lambda m: None)
+    assert len(blob) == 600 and fb.parse_loc(fb.decompress(blob)).strings == STRINGS[:3] + [""]
+
+
+def test_backup_ranges_skips_changed_file(tmp_path):
+    f = tmp_path / "g" / "a.cas"
+    f.parent.mkdir()
+    f.write_bytes(bytes(range(100)))
+    bm = BackupManager("k", f.parent, base=tmp_path / "bk")
+    bm.backup_ranges(f, [(10, 5), (50, 4)])
+    f.write_bytes(b"x" * 100)
+    bm.record_written(f)
+    f.write_bytes(b"y" * 100)                         # game cập nhật sau khi Việt hóa
+    assert bm.restore(lambda m: None) == (0, 1)
+    assert f.read_bytes() == b"y" * 100
+    kept = sorted(p.read_bytes() for p in (bm.dir / "stale").rglob("*.part"))
+    assert kept == [bytes(range(10, 15)), bytes(range(50, 54))]
 
 
 def test_detect_frostbite(tmp_path):
@@ -264,14 +321,5 @@ def test_detect_frostbite(tmp_path):
 
 def test_detect_already_vietnamese(tmp_path):
     from vietsub import detect
-    root = make_game(tmp_path / "Game")
-    h = fb.FrostbiteHandler(root)
-    toc = fb.loc_tocs(h.lay)[0]
-    vi = ["Tìm thuốc nổ ở đây"] * 60
-    (r, t), = h.tables(toc)
-    t.strings = vi
-    t.entries = [(i, 100 + i, 0) for i in range(60)]
-    fb.apply_changes(h.lay, [(r, fb.build_loc(t))], BackupManager("x", root, base=tmp_path / "bk"))
-    info = detect.detect(root)
-    assert "vi" in info.flags
-    assert sha256(toc)
+    root = make_game(tmp_path / "Game", strings=["Tìm thuốc nổ ở đây"] * 60)
+    assert "vi" in detect.detect(root).flags

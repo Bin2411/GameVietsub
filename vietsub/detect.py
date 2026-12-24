@@ -317,8 +317,8 @@ def _detect(root: Path) -> EngineInfo:
             info.flags.add("vi")
             info.notes.append("Bảng chữ tiếng Anh đã có tiếng Việt: app chỉ dịch nốt câu còn tiếng Anh.")
         info.targets = [Target(t, handler) for t in tocs]
-        info.notes.append("Chữ nằm trong res bảng chữ của loctext/en.toc (nén zstd trong cas). Bản dịch được nối vào "
-                          "cuối file cas và toc trỏ sang (khôi phục = cắt cas về cỡ gốc + trả toc). Font TTF giao "
+        info.notes.append("Chữ nằm trong res bảng chữ của loctext/en.toc (nén zstd trong cas). Bản dịch được ghi "
+                          "đè tại chỗ trong cas, file .toc có chữ ký giữ nguyên. Font TTF giao "
                           "diện được thêm chữ Việt. Steam 'Verify integrity' sẽ trả lại bản gốc.")
         return info
 
