@@ -457,6 +457,32 @@ Tiêu chí từng bước:
 - Font distance field: đừng đoán vị trí ảnh – vẽ khung glyph đè lên atlas để kiểm (God of War lệch 12 px vì tưởng
   header texture ở đầu). Ô "thiếu chữ" có thể mang mã của chữ có dấu: luôn kiểm ảnh nguồn trước khi lấy dấu.
 
+### 8.1. Công thức: game Frostbite (mục lục `.toc` có chữ ký + `cas`)
+
+Đã ra chữ trong game với Dead Space 2023 (24/12/2026). Chi tiết từng byte nằm trong docstring của `formats/frostbite.py`.
+
+**Nhận dạng:** có `Data/layout.toc`; các file `Data/<nền tảng>/*.toc` mở đầu `00 D1 CE 01`, nội dung nhị phân từ 0x22C.
+
+**Đường đi tới chữ:** `loctext/en.toc` → bundle (tên mã Huffman) → bản kê bundle + res bảng chữ, cả hai nằm trong
+`cas` (thư mục cas tra theo `persistentIndex` trong `layout.toc`) → khối zstd → bảng mã câu + câu UTF-8.
+
+**Các bước:**
+
+1. Quét: chỉ lấy câu có mã xuất hiện ở ít nhất một ngôn ngữ khác; còn lại là chữ nội bộ (Dead Space: 10.678 → 7.504 câu).
+2. Dịch như bình thường. Nếu game đang mang bản dịch cũ hoặc bản dịch giả thì **khôi phục trước**, vì câu đã có tiếng
+   Việt bị coi là dịch rồi.
+3. Ghi đè tại chỗ trong `cas`: đúng vị trí, đúng cỡ nén cũ. Chọn mức zstd còn vừa ô, phần thừa lấp bằng skippable frame
+   (`compress_to`). Không vừa thì bỏ trống câu nội bộ; vẫn không vừa thì báo và không ghi.
+4. Sửa cỡ gốc + SHA1 (của dữ liệu nén) trong bản kê của **mọi** bundle trỏ tới ô đó (font dùng chung cho nhiều ngôn ngữ).
+5. Font: thêm chữ Việt (`ttf_vi`), bỏ hinting (`slim_font`), ghi cùng cách. Font ký hiệu không vừa ô thì giữ nguyên.
+6. Sao lưu theo đoạn bằng `BackupManager.backup_ranges`; khôi phục phải trả lại trùng từng byte.
+
+**Không làm:** không sửa file `.toc`. Cách nối vào cuối `cas` rồi sửa vị trí trong `.toc` làm game sập ngay khi mở.
+
+**Kiểm tra khi thử game Frostbite khác:** kiểu nén của khối (0x0F70 zstd đọc được, Oodle thì chưa); bảng chữ có đúng bố
+cục này không (một số game dùng bảng chữ mã Huffman); mọi file `.toc` không đổi byte nào sau khi ghi; trong game chọn
+ngôn ngữ chữ English. Game có chống gian lận / chơi mạng thì không ghi.
+
 ---
 
 ## 9. Font tiếng Việt
