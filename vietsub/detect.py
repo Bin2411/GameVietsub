@@ -10,7 +10,7 @@ from collections import Counter
 from .formats import (addressables, dotnet_res, fromsoft, godot, klei, larian, sjson_text, sms_wad, ue_iostore,
                       ue_pak, w3strings, xnb)
 from .formats import unity as unity_mod
-from .formats import air_xml, frostbite, naughtydog, northlight, re_msg
+from .formats import air_xml, frostbite, naughtydog, northlight, re_msg, sqlite_text
 from .formats.base import Handler
 from .formats.generic import FORMATS, GenericHandler, xml_has_vietnamese
 from . import profiles
@@ -25,6 +25,10 @@ _SKIP_DIRS = {"__pycache__", "MonoBleedingEdge", "Plugins", "D3D12", "Redist", "
               "vcredist", "dotnet", "EasyAntiCheat", "BattlEye", "saves", "save", "cache", "logs", "crashpad",
               # mod bên thứ ba và trình nạp mod: không phải chữ gốc của game
               "Mods", "mods", "BepInEx", "MelonLoader", "cached_mods", "SMAPI"}
+
+_SAVE_DIRS = {"saved", "savedata", "savegames", "webcache", "ebwebview", "user data"}   # dữ liệu người chơi, trình duyệt nhúng
+_SQLITE_NOTE = ("Chữ nằm trong cơ sở dữ liệu SQLite (bảng mã câu → nội dung). App sửa cột tiếng Anh tại chỗ (có sao lưu, "
+                "khôi phục được); trong game chọn ngôn ngữ English. Hãy thoát game trước khi ghi.")
 
 
 @dataclass
@@ -81,7 +85,10 @@ def _loose_text_targets(root: Path, limit_mb: float = 20, info: "EngineInfo | No
     out = []
     for p in _walk(root):
         ext = p.suffix.lower()
-        if ext not in FORMATS and ext != ".locres":
+        if ext in sqlite_text.SQLITE_EXTS:
+            if _SAVE_DIRS.intersection(d.lower() for d in p.relative_to(root).parts) or not sqlite_text.is_sqlite(p):
+                continue
+        elif ext not in FORMATS and ext != ".locres":
             continue
         lang = _path_language(p, root)
         if lang == "vi" and info is not None and "vi" not in info.flags:
@@ -100,13 +107,18 @@ def _loose_text_targets(root: Path, limit_mb: float = 20, info: "EngineInfo | No
             out.append(Target(p, GenericHandler()))
         elif ext == ".locres" and p.stat().st_size < limit_mb * 1e6:
             out.append(Target(p, LocresHandler()))
+        elif ext in sqlite_text.SQLITE_EXTS and p.stat().st_size < 1e9 and sqlite_text.has_text(p):
+            out.append(Target(p, sqlite_text.SqliteTextHandler()))
+            if info is not None and _SQLITE_NOTE not in info.notes:
+                info.notes.append(_SQLITE_NOTE)
     return out
 
 
 def detect(root: Path) -> EngineInfo:
     root = Path(root)
     info = _detect(root)
-    if any((root / d).exists() for d in ("EasyAntiCheat", "BattlEye", "EasyAntiCheat_EOS")):
+    if any((root / d).exists() for d in ("EasyAntiCheat", "BattlEye", "EasyAntiCheat_EOS", "AntiCheatExpert")) or \
+            any(root.glob("*/Binaries/Win64/AntiCheatExpert")):      # ACE nằm cạnh file exe của game Unreal
         info.warnings.append("Game có hệ thống chống gian lận. Sửa file có thể khiến game không chạy được "
                              "hoặc bị khóa tài khoản khi chơi online. Chỉ nên dùng cho chế độ chơi đơn.")
     return info
@@ -326,7 +338,8 @@ def _detect(root: Path) -> EngineInfo:
     if paks or any(p.suffix.lower() == ".uproject" for p in root.iterdir() if p.is_file()) or \
             (root / "Engine" / "Binaries").is_dir():
         info = EngineInfo("Unreal Engine", root)
-        info.targets = [t for t in _loose_text_targets(root, info=info) if isinstance(t.handler, LocresHandler)]
+        info.targets = [t for t in _loose_text_targets(root, info=info)
+                        if isinstance(t.handler, (LocresHandler, sqlite_text.SqliteTextHandler))]
         utocs = [p for p in _walk(root) if p.suffix.lower() == ".utoc"]
         if utocs:
             info.notes.append("Game dùng IoStore (UE5); file .locres vẫn nằm trong .pak.")
@@ -463,5 +476,5 @@ def _detect(root: Path) -> EngineInfo:
     info.targets = _loose_text_targets(root, info=info)
     info.fonts = [p for p in find_font_files(root) if p.suffix.lower() in FONT_EXTS]
     if not info.targets:
-        info.warnings.append("Không tìm thấy file chữ dạng rời (json/csv/xml/po/ini/locres).")
+        info.warnings.append("Không tìm thấy file chữ dạng rời (json/csv/xml/po/ini/locres/sqlite).")
     return info

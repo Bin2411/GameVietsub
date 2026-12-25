@@ -57,6 +57,7 @@ Thay vì lưu key trong app, bạn có thể đặt biến môi trường `ANTHR
 | Larian (Baldur's Gate 3, DOS2) | Gói `.pak` LSPK v15–18 (LZ4/zlib), file `Localization/English.pak` → `.loca`; ghi lại bằng cách dựng lại gói | Gói chia nhiều phần (`_1.pak`) |
 | Supergiant (Hades, Hades II) | File `.sjson` trong `Content/Game/Text/en` | |
 | Godot | File `.csv`/`.po` rời (dự án đã giải nén) | Dữ liệu trong `.pck`: giải nén bằng GDRE Tools trước |
+| SQLite (`.db`, `.sqlite`, `.bytes`) | Bảng mã câu → nội dung (vd. `MultiText(Id, Content)`), mỗi ngôn ngữ một file, một cột hoặc một dòng; sửa cột tiếng Anh tại chỗ (có sao lưu) | File mã hóa (SQLCipher); file nằm trong gói `.pak` mã hóa |
 | Khác | File rời JSON, CSV/TSV, XML, PO, INI/properties có tên gợi ý ngôn ngữ (`lang`, `localization`, `en`, `strings`...) | GameMaker (`data.win`), Kirikiri (`.xp3`), RPG Maker XP/VX/VX Ace |
 
 **Chỉ dịch từ tiếng Anh:** app bỏ qua file/thư mục/thẻ XML/cột CSV của ngôn ngữ khác (French.json, `DE_...`,
