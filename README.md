@@ -31,7 +31,7 @@ Thay vì lưu key trong app, bạn có thể đặt biến môi trường `ANTHR
 
 ## 3. Dùng app
 
-1. Chọn game ở cột trái. App tự đồng bộ với thư viện Steam của tài khoản đang đăng nhập trên máy: hiện tên
+1. Bấm vào ảnh bìa của game trong tab Trò chơi. App tự đồng bộ với thư viện Steam của tài khoản đang đăng nhập trên máy: hiện tên
    tài khoản, xếp game chơi gần đây lên đầu, đánh dấu game Steam đang tải hoặc cập nhật, và tự làm mới khi
    bạn cài hay gỡ game trong Steam. App chỉ đọc file cấu hình Steam trên máy (`libraryfolders.vdf`,
    `appmanifest_*.acf`, `loginusers.vdf`, `localconfig.vdf`), không cần mật khẩu Steam và không gửi gì đi.
@@ -155,6 +155,8 @@ bộ dịch giả lập, nên không tốn phí API.
 ```
 run_app.py              mở giao diện
 gui/app.py              giao diện Qt (danh sách game, cài đặt, xác nhận chi phí, thay font, khôi phục)
+gui/grid.py              lưới ảnh bìa game
+gui/chrome.py            nền sao, thanh menu trên cùng, cửa sổ không viền
 vietsub/steam.py        tìm Steam, tài khoản đang đăng nhập, thư viện, game đã cài, thể loại trên cửa hàng
 vietsub/updater.py      kiểm tra, tải và cài bản mới từ GitHub Releases
 vietsub/update_source.py kho GitHub dùng để cập nhật

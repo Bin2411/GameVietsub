@@ -26,7 +26,7 @@ from .update_source import ASSET_SOURCE, ASSET_SUMS, ASSET_WINDOWS, UPDATE_REPO
 _ALLOWED_HOSTS = {"api.github.com", "github.com", "objects.githubusercontent.com",
                   "release-assets.githubusercontent.com", "codeload.github.com"}
 # Những gì bản mã nguồn được phép ghi đè trong thư mục app
-_SOURCE_ITEMS = ("vietsub", "gui", "run_app.py", "requirements.txt", "requirements-dev.txt", "README.md",
+_SOURCE_ITEMS = ("vietsub", "gui", "run_app.py", "requirements.txt", "requirements-dev.txt", "README.md", "CHANGELOG.md",
                  "run.bat", "build_exe.bat", ".gitignore")
 
 
