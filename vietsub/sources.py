@@ -12,14 +12,17 @@ from __future__ import annotations
 import html
 import json
 import re
+import threading
 import time
 import unicodedata
+import urllib.error
 import urllib.parse
 import urllib.request
-from concurrent.futures import ThreadPoolExecutor
+import zlib
 from dataclasses import asdict, dataclass
 
-from .community import USER_AGENT, _load, _save, norm_name
+from .community import USER_AGENT, _load, _put, norm_name
+from .pool import pmap
 
 SOURCES_TTL = 3 * 24 * 3600
 NEXUS_GQL = "https://api.nexusmods.com/v2/graphql"
@@ -95,10 +98,40 @@ def _rank(items: list[ModSource], game: str = "") -> list[ModSource]:
 
 # ---------------------------------------------------------------- mạng
 
-def _get(url: str, timeout: float = 20) -> str:
+# Steam Community chặn khoảng 5 giây (lỗi 429) nếu gửi dồn dập, nhất là trang Workshop (khoảng 20 yêu cầu liền nhau).
+_GAPS = {"workshop": 0.6, "guide": 0.3}      # giây giữa hai yêu cầu cùng loại, tính chung mọi luồng
+_BLOCK_WAIT = 5.5
+_gate = threading.Lock()
+_next: dict[str, float] = {}
+
+
+def _wait_turn(kind: str) -> None:
+    with _gate:
+        at = max(time.monotonic(), _next.get(kind, 0.0))
+        _next[kind] = at + _GAPS[kind]
+    time.sleep(max(0.0, at - time.monotonic()))
+
+
+def _refused(e: Exception) -> bool:
+    """Lỗi tạm thời (mất mạng, bị chặn vì gửi nhiều yêu cầu). Lỗi khác của trang, vd. 500 ở game không có
+    Workshop, là cố định: coi như không có kết quả để khỏi tra lại mỗi lần mở app."""
+    return e.code in (403, 429) if isinstance(e, urllib.error.HTTPError) else True
+
+
+def _get(url: str, timeout: float = 20, tries: int = 4) -> str:
+    kind = "workshop" if "/workshop/" in url else "guide"
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept-Language": "en"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
-        return r.read().decode("utf-8", "replace")
+    while True:
+        _wait_turn(kind)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                return r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            tries -= 1
+            if e.code != 429 or tries <= 0:
+                raise
+            with _gate:                      # bị chặn: mọi luồng cùng chờ rồi tra tiếp
+                _next[kind] = max(_next.get(kind, 0.0), time.monotonic() + _BLOCK_WAIT)
 
 
 def _post_json(url: str, payload: dict, timeout: float = 20) -> dict:
@@ -202,14 +235,17 @@ def parse_workshop(page: str) -> list[dict]:
 def workshop_items(appid: str, get=_get) -> list[ModSource]:
     if not appid:
         return []
-    out, seen = [], set()
+    out, seen, err = [], set(), None
     for q in ("vietnamese", "việt hóa"):
         url = ("https://steamcommunity.com/workshop/browse/?" +
                urllib.parse.urlencode({"appid": appid, "searchtext": q, "browsesort": "textsearch",
                                        "section": "readytouseitems"}))
         try:
             page = get(url)
-        except Exception:
+        except Exception as e:
+            if _refused(e):
+                err = e
+                break
             continue
         for d in parse_workshop(page):
             pid = str(d["publishedfileid"])
@@ -222,6 +258,8 @@ def workshop_items(appid: str, get=_get) -> list[ModSource]:
             out.append(ModSource("workshop", title, f"https://steamcommunity.com/sharedfiles/filedetails/?id={pid}",
                                  "", int(d.get("lifetime_subscriptions") or d.get("subscriptions") or 0),
                                  float(d.get("time_updated") or 0), desc[:300]))
+    if err and not out:          # báo lỗi để không lưu nhầm là "không có"
+        raise err
     return out
 
 
@@ -242,13 +280,16 @@ def parse_guides(page: str) -> list[tuple[str, str, str]]:
 def steam_guides(appid: str, get=_get) -> list[ModSource]:
     if not appid:
         return []
-    out, seen = [], set()
+    out, seen, err = [], set(), None
     for q in ("việt hóa", "vietnamese", "tiếng việt"):
         url = (f"https://steamcommunity.com/app/{appid}/guides/?" +
                urllib.parse.urlencode({"searchText": q, "browsefilter": "toprated", "browsesort": "toprated"}))
         try:
             page = get(url)
-        except Exception:
+        except Exception as e:
+            if _refused(e):
+                err = e
+                break
             continue
         for pid, title, desc in parse_guides(page):
             if pid in seen or not is_vietnamese(title):     # chỉ tin tiêu đề: mô tả hay nhắc "Vietnam" vu vơ
@@ -256,17 +297,29 @@ def steam_guides(appid: str, get=_get) -> list[ModSource]:
             seen.add(pid)
             out.append(ModSource("guide", title, f"https://steamcommunity.com/sharedfiles/filedetails/?id={pid}",
                                  summary=desc))
+    if err and not out:
+        raise err
     return out
 
 
 # ---------------------------------------------------------------- gộp + bộ nhớ đệm
 
-def cached_sources(name: str, appid: str = "") -> list[ModSource] | None:
-    """Kết quả đã lưu (không gọi mạng); None nếu chưa tra hoặc đã cũ."""
-    hit = _load("sources.json").get(appid or norm_name(name))
-    if not hit or time.time() - hit.get("t", 0) >= SOURCES_TTL:
-        return None
-    return [ModSource(**x) for x in hit.get("items", [])]
+def _is_fresh(key: str, hit: dict) -> bool:
+    """Hạn dùng rải từ 3 đến 6 ngày tùy game, để cả thư viện không hết hạn cùng một lúc."""
+    return time.time() - hit.get("t", 0) < SOURCES_TTL * (1 + zlib.crc32(key.encode()) % 100 / 100)
+
+
+def cached_all(games) -> tuple[dict[str, list[ModSource]], set[str]]:
+    """Kết quả đã lưu của nhiều game, dù cũ (không gọi mạng): ({khóa game: bản mod}, khóa các game đã hết hạn)."""
+    cache, out, stale = _load("sources.json"), {}, set()
+    for g in games:
+        key = g.appid or norm_name(g.name)
+        hit = cache.get(key)
+        if hit:
+            out[g.key] = [ModSource(**x) for x in hit.get("items", [])]
+            if not _is_fresh(key, hit):
+                stale.add(g.key)
+    return out, stale
 
 
 def find_sources(name: str, appid: str = "", refresh: bool = False, fetchers=None) -> tuple[list[ModSource], dict]:
@@ -274,7 +327,7 @@ def find_sources(name: str, appid: str = "", refresh: bool = False, fetchers=Non
     key = appid or norm_name(name)
     cache = _load("sources.json")
     hit = cache.get(key)
-    if hit and not refresh and fetchers is None and time.time() - hit.get("t", 0) < SOURCES_TTL:
+    if hit and not refresh and fetchers is None and _is_fresh(key, hit):
         return [ModSource(**x) for x in hit.get("items", [])], {}
     fetchers = fetchers or {"nexus": lambda: nexus_mods(name),
                             "workshop": lambda: workshop_items(appid),
@@ -287,16 +340,13 @@ def find_sources(name: str, appid: str = "", refresh: bool = False, fetchers=Non
         except Exception as e:
             return k, [], f"{type(e).__name__}: {e}"[:160]
 
-    with ThreadPoolExecutor(3) as ex:
-        for k, got, err in ex.map(run, list(fetchers)):
-            items += got
-            if err:
-                errors[k] = err
+    for _k, (k, got, err) in pmap(run, list(fetchers), workers=3):
+        items += got
+        if err:
+            errors[k] = err
     items = _rank(items, name)
     if not errors or items:                       # lỗi mạng hoàn toàn thì không ghi đè kết quả cũ
-        cache = _load("sources.json")
-        cache[key] = {"t": time.time(), "items": [asdict(x) for x in items]}
-        _save("sources.json", cache)
+        _put("sources.json", key, {"t": time.time(), "items": [asdict(x) for x in items]})
     elif hit:
         return [ModSource(**x) for x in hit.get("items", [])], errors
     return items, errors

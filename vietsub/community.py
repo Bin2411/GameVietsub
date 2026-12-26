@@ -9,7 +9,9 @@ from __future__ import annotations
 
 import html
 import json
+import os
 import re
+import threading
 import time
 import unicodedata
 import urllib.request
@@ -226,16 +228,32 @@ def cache_dir() -> Path:
     return p
 
 
+_LOCK = threading.RLock()        # nhiều luồng cùng tra: mỗi lúc chỉ một luồng đọc / ghi file đệm
+
+
 def _load(name: str) -> dict:
     p = cache_dir() / name
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        with _LOCK:
+            return json.loads(p.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return {}
 
 
 def _save(name: str, data: dict) -> None:
-    (cache_dir() / name).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+    p = cache_dir() / name
+    tmp = p.with_suffix(".tmp")
+    with _LOCK:                  # ghi ra file tạm rồi đổi tên: đóng app giữa chừng không làm hỏng file đệm
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, p)
+
+
+def _put(name: str, key: str, value) -> None:
+    """Ghi một mục vào file đệm, giữ nguyên các mục luồng khác vừa ghi."""
+    with _LOCK:
+        data = _load(name)
+        data[key] = value
+        _save(name, data)
 
 
 class Catalog:
@@ -253,12 +271,13 @@ class Catalog:
             self.by_loose.setdefault(loose_name(t.title), []).append(t)
 
     @classmethod
-    def load(cls, refresh: bool = False, log=lambda m: None) -> "Catalog":
+    def load(cls, refresh: bool = False, log=lambda m: None, offline: bool = False) -> "Catalog":
+        """offline: chỉ dùng danh sách đã lưu trên máy, dù đã cũ."""
         data = _load("catalog.json")
         old = {k: [Translation(**t) for t in v] for k, v in (data.get("groups") or {}).items()}
         fresh = time.time() - data.get("fetched", 0) < CATALOG_TTL
         errors: dict[str, str] = {}
-        if refresh or not fresh or set(old) != set(FETCHERS):
+        if not offline and (refresh or not fresh or set(old) != set(FETCHERS)):
             def run(key):
                 try:
                     return key, FETCHERS[key](), None
@@ -305,9 +324,10 @@ class Catalog:
                         except Exception:
                             continue
                         self.verified = {**getattr(self, "verified", {}), url: vid}
-                        data = _load("catalog.json")
-                        data.setdefault("verified", {})[url] = vid
-                        _save("catalog.json", data)
+                        with _LOCK:
+                            data = _load("catalog.json")
+                            data.setdefault("verified", {})[url] = vid
+                            _save("catalog.json", data)
                     if vid and vid != appid:
                         del found[url]
                     elif vid == appid:
@@ -340,10 +360,24 @@ def official_vietnamese(appid: str, refresh: bool = False, get_json=_get_json) -
     except Exception:
         return hit.get("vi") if hit else None
     vi = None if langs is None else any(l.lower().startswith("vietnamese") for l in langs)
-    cache = _load("steam_languages.json")
-    cache[appid] = {"t": time.time(), "vi": vi}
-    _save("steam_languages.json", cache)
+    _put("steam_languages.json", appid, {"t": time.time(), "vi": vi})
     return vi
+
+
+def _offline(_url: str) -> str:
+    raise OSError("chỉ dùng dữ liệu đã lưu")
+
+
+def cached_statuses(games, catalog: Catalog) -> dict[str, "VNStatus"]:
+    """Tình trạng tiếng Việt theo dữ liệu đã lưu trên máy, dù cũ (không gọi mạng): để hiện ngay khi mở app.
+    Game chưa tra lần nào thì không có trong kết quả."""
+    langs, out = _load("steam_languages.json"), {}
+    for g in games:
+        if g.appid and g.appid not in langs:
+            continue
+        out[g.key] = VNStatus(official=langs[g.appid].get("vi") if g.appid else None,
+                              matches=catalog.lookup(g.name, g.appid, verify=_offline))
+    return out
 
 
 def status_for(name: str, appid: str, catalog: Catalog | None) -> VNStatus:

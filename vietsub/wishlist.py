@@ -11,7 +11,7 @@ import json
 import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
@@ -179,6 +179,28 @@ class PriceHistory:
             self.path.write_text(json.dumps(self.d, ensure_ascii=False), encoding="utf-8")
         except OSError:
             pass
+
+
+def save_items(steamid64: str, items: list[WishItem], path: Path | None = None) -> None:
+    """Lưu wishlist kèm giá để lần mở app sau hiện ngay trong lúc kiểm tra giá mới."""
+    try:
+        (path or data_dir() / "wishlist_items.json").write_text(
+            json.dumps({"user": steamid64, "items": [asdict(w) for w in items]}, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def cached_items(steamid64: str, path: Path | None = None) -> list[WishItem]:
+    """Wishlist lưu từ lần trước của đúng tài khoản này; bỏ đợt giảm giá đã hết hạn."""
+    try:
+        d = json.loads((path or data_dir() / "wishlist_items.json").read_text(encoding="utf-8"))
+        items = [WishItem(**x) for x in d["items"]] if d.get("user") == steamid64 else []
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+    for w in items:
+        if w.on_sale and w.discount_end and w.discount_end < time.time():
+            w.final, w.final_fmt, w.discount, w.sale_since = w.original, w.original_fmt, 0, 0
+    return items
 
 
 def load_wishlist(steamid64: str, progress: Callable[[int, int], None] | None = None, get=_get,

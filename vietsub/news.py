@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Callable
 
 from .paths import data_dir
+from .pool import pmap
 
 API = "https://api.steampowered.com/ISteamNews/GetNewsForApp/v2/"
 CACHE_HOURS = 3
@@ -142,12 +143,31 @@ def library_news(games, progress: Callable[[int, int], None] | None = None, max_
     games = [g for g in games if getattr(g, "appid", "")]
     cutoff = time.time() - max_age_days * 86400
     out: list[NewsItem] = []
-    for i, g in enumerate(games, 1):
-        for n in news_for(g.appid, refresh=refresh, fetch=fetch):
-            if n.date >= cutoff:
-                n.game = g.name
-                out.append(n)
+    work = pmap(lambda g: news_for(g.appid, refresh=refresh, fetch=fetch), games, workers=8)
+    for i, (g, items) in enumerate(work, 1):
+        out += _recent(g, items, cutoff)
         if progress:
             progress(i, len(games))
     out.sort(key=lambda n: -n.date)
     return out
+
+
+def _recent(g, items: list[NewsItem], cutoff: float) -> list[NewsItem]:
+    out = [n for n in items if n.date >= cutoff]
+    for n in out:
+        n.game = g.name
+    return out
+
+
+def cached_library_news(games, max_age_days: int = 30) -> list[NewsItem]:
+    """Tin đã lưu trên máy từ lần trước, dù cũ (không gọi mạng): để hiện ngay khi mở app."""
+    cutoff, out, d = time.time() - max_age_days * 86400, [], _cache_dir()
+    for g in games:
+        if not getattr(g, "appid", ""):
+            continue
+        try:
+            items = [NewsItem(**x) for x in json.loads((d / f"{g.appid}.json").read_text(encoding="utf-8"))["items"]]
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        out += _recent(g, items, cutoff)
+    return sorted(out, key=lambda n: -n.date)

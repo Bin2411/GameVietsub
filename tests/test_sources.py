@@ -2,6 +2,8 @@
 import json
 import os
 
+from types import SimpleNamespace
+
 from vietsub import sources as S
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -67,7 +69,7 @@ def test_find_sources_caches_and_survives_errors():
          "workshop": lambda: (_ for _ in ()).throw(OSError("down"))}
     items, err = S.find_sources("G", "7", fetchers=f)
     assert [i.title for i in items] == ["G Vietnamese"] and "workshop" in err and items[0].full_game
-    assert [i.title for i in S.cached_sources("G", "7")] == ["G Vietnamese"]
+    assert [i.title for i in S.cached_all([SimpleNamespace(key="k", name="G", appid="7")])[0]["k"]] == ["G Vietnamese"]
     items2, _ = S.find_sources("G", "7")                   # lần sau đọc từ bộ nhớ đệm, không gọi lại
     assert len(calls) == 1 and items2[0].url == "u1"
 

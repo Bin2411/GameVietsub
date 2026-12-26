@@ -25,6 +25,7 @@ from gui.details import (AchievementRow, AchievementsDialog, FontPicker, HeroBan
                          fmt_ago, fmt_hours, fmt_size, stat_grid)
 from vietsub.backup import BackupManager
 from vietsub import news as steam_news
+from vietsub.pool import pmap
 from vietsub import wishlist as steam_wishlist
 from vietsub.steam import achievements, current_user, library_images
 from gui.widgets import (BadgeDelegate, GameTable, RowDelegate, SmoothProgress, StepBar, TaskProgress,
@@ -318,6 +319,9 @@ class MainWindow(FramelessMixin, QMainWindow):
     live_new = Signal(str, int)          # tên game, số câu vừa dịch khi đang chơi  # {khóa game: [freshness.Fresh]}, [freshness.Change]
     news_loaded = Signal(str, object)    # appid, danh sách tin của một game
     lib_news_done = Signal(object)        # tin của cả thư viện
+    mods_shown = Signal()                 # đã tra xong các game chưa có kết quả mod
+    lib_news_cached = Signal(object)      # tin lưu từ lần trước: hiện ngay trong lúc tải tin mới
+    vn_cached = Signal(object, object, object)   # tình trạng tiếng Việt, bản mod đã lưu, game có bản mod hết hạn
     wish_done = Signal(object, object, str)  # wishlist, đợt giảm mới, lỗi (nếu có)
     owned_done = Signal(object)          # (thư mục Steam, lỗi): đã tra xong tên các game đã mua
     task_progress = Signal(str, int, int)  # tiến trình của việc nền chạy bằng luồng Python
@@ -338,6 +342,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.vn: dict[str, community.VNStatus] = {}
         self.mods: dict[str, list] = {}          # bản Việt hóa dạng mod (Nexus, Workshop, hướng dẫn Steam)
         self._mods_busy: set[str] = set()
+        self._mods_stale: set[str] = set()      # đang hiện kết quả cũ, cần tìm lại ở nền
         self._vn_running = False
         self.mods_found.connect(self._on_mods)
         self.mods_all_done.connect(self._on_mods_all_done)
@@ -352,6 +357,9 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.vn_done.connect(self._on_vn_done)
         self.news_loaded.connect(self._on_news_loaded)
         self.lib_news_done.connect(self._on_lib_news)
+        self.lib_news_cached.connect(self._on_cached_news)
+        self.mods_shown.connect(lambda: self.task_end("mods"))
+        self.vn_cached.connect(self._on_vn_cached)
         self.wish_done.connect(self._on_wishlist)
         self.wish: list = []
         self._wish_running = False
@@ -1100,6 +1108,8 @@ class MainWindow(FramelessMixin, QMainWindow):
                     + (f"{counts['mod']} có bản mod  ·  " if counts["mod"] else "") + f"{counts['none']} chưa có")
         if counts["pending"]:
             msg += f" · đang tra tiếng Việt cho {counts['pending']} game..."
+        elif not self.tasks and (self._vn_running or self._news_running or getattr(self, "_mods_all_running", False)):
+            msg += "  ·  đang làm mới ở nền…"
         self.vn_summary.setText(msg)
 
     def current(self) -> Game | None:
@@ -1270,8 +1280,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         if not self.s.community_lookup:
             return
         if self._vn_running:
-            if refresh:
-                self._vn_again = True                    # đang tra dở: tra lại đầy đủ ngay sau khi xong
+            # đang tra dở: tra tiếp ngay sau khi xong (đầy đủ nếu bấm Làm mới, không thì chỉ game vừa có thêm)
+            self._vn_again = refresh or getattr(self, "_vn_again", None) or False
             return
         games = [g for g in self.games + self.owned if refresh or g.key not in self.vn]
         if not games:
@@ -1282,6 +1292,14 @@ class MainWindow(FramelessMixin, QMainWindow):
         self._filter()
 
         def work():
+            if not refresh:                              # hiện ngay kết quả lần trước, rồi mới gọi mạng
+                try:
+                    old = community.cached_statuses(games, community.Catalog.load(offline=True))
+                    self.vn_cached.emit(old, *sources.cached_all(games))
+                except (RuntimeError, TypeError):
+                    return
+                except Exception:
+                    pass                                 # file đệm hỏng: tra lại từ đầu
             try:
                 cat = community.Catalog.load(refresh=refresh, log=lambda m: self.vn_status.emit("", m))
             except Exception as e:
@@ -1289,15 +1307,15 @@ class MainWindow(FramelessMixin, QMainWindow):
                 self.vn_status.emit("", f"Không tải được danh sách bản Việt hóa: {e}")
             stats = {}
             try:
-                for i, g in enumerate(games, 1):
+                def status(g):
                     try:
-                        st = community.status_for(g.name, g.appid, cat)
+                        return community.status_for(g.name, g.appid, cat)
                     except Exception:
-                        st = community.VNStatus()
-                    cached = sources.cached_sources(g.name, g.appid)
-                    if cached is not None:
-                        self.mods[g.key] = cached
-                    self.vn_status.emit(g.key, st)
+                        return community.VNStatus()
+
+                for i, (g, st) in enumerate(pmap(status, games, workers=6), 1):
+                    if st != self.vn.get(g.key):         # giống kết quả đang hiện thì khỏi vẽ lại
+                        self.vn_status.emit(g.key, st)
                     self.task_progress.emit("vn", i, len(games))
                     stats[g.key] = st
                 n = len(cat.items) if cat else 0
@@ -1312,6 +1330,17 @@ class MainWindow(FramelessMixin, QMainWindow):
                 pass  # cửa sổ đã đóng trong lúc đang tra (tín hiệu không còn)
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _on_vn_cached(self, statuses: dict, mods: dict, stale: set):
+        self.vn.update({k: v for k, v in statuses.items() if k not in self.vn})
+        self.mods.update({k: v for k, v in mods.items() if k not in self.mods})
+        self._mods_stale |= stale
+        if all(g.key in self.vn for g in self.games + self.owned):
+            self.task_end("vn")                          # đã có đủ để hiện: phần làm mới chạy êm ở nền
+        self._filter()
+        cur = self.current()
+        if cur:
+            self._show_vn(cur)
 
     def _on_vn_status(self, key: str, st):
         if not key:
@@ -1329,9 +1358,9 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def _on_vn_done(self, msg: str):
         self._vn_running = False
-        if getattr(self, "_vn_again", False):
-            self._vn_again = False
-            QTimer.singleShot(0, lambda: self.lookup_vietnamese(refresh=True))
+        again, self._vn_again = getattr(self, "_vn_again", None), None
+        if again is not None:
+            QTimer.singleShot(0, lambda: self.lookup_vietnamese(refresh=again))
         self.badges.pulse(False)
         self.task_end("vn")
         self.log(msg)
@@ -1416,18 +1445,23 @@ class MainWindow(FramelessMixin, QMainWindow):
         todo = [g for g in games if g.key in stats and (stats[g.key].matches or self.mods.get(g.key)
                                                        or (refresh and stats[g.key].category != "steam"))]
         log = lambda m: self.vn_status.emit("", m)
-        for i, g in enumerate(todo, 1):
-            st = stats[g.key]
+        infos = freshness.page_infos(list({m.translation.url: m.translation for g in todo
+                                           for m in stats[g.key].matches}.values()), refresh=refresh, log=log)
+
+        def gather(g):
             mods = self.mods.get(g.key, [])
-            if refresh and st.category != "steam":
+            if refresh and stats[g.key].category != "steam":
                 try:
-                    mods, _ = sources.find_sources(g.name, g.appid, refresh=True)
-                    self.mods_found.emit(g.key, mods)
+                    got, err = sources.find_sources(g.name, g.appid, refresh=True)
+                    if got or not err:
+                        mods = got
+                        self.mods_found.emit(g.key, mods)
                 except Exception:
                     pass
-            infos = freshness.page_infos([m.translation for m in st.matches], refresh=refresh, log=log)
-            nw = steam_news.news_for(g.appid, count=10) if g.appid else []
-            fr = freshness.assess_game(st.matches, mods, infos, nw)
+            return mods, steam_news.news_for(g.appid, count=10) if g.appid else []
+
+        for i, (g, (mods, nw)) in enumerate(pmap(gather, todo, workers=3 if refresh else 6), 1):
+            fr = freshness.assess_game(stats[g.key].matches, mods, infos, nw)
             fresh[g.key] = fr
             changes += freshness.diff_known(g.key, g.name, fr, known, deep=refresh)
             report(i, len(todo))
@@ -1460,7 +1494,7 @@ class MainWindow(FramelessMixin, QMainWindow):
     def lookup_mods(self, g: Game, refresh: bool = False):
         if not self.s.community_lookup or g.key in self._mods_busy:
             return
-        if g.key in self.mods and not refresh:
+        if g.key in self.mods and g.key not in self._mods_stale and not refresh:
             return
         self._mods_busy.add(g.key)
         self._show_vn(g)
@@ -1478,29 +1512,40 @@ class MainWindow(FramelessMixin, QMainWindow):
         threading.Thread(target=work, daemon=True).start()
 
     def lookup_all_mods(self, refresh: bool = False):
-        """Tìm bản mod Việt hóa cho mọi game chưa có tiếng Việt (chạy nền, lần lượt từng game để không dồn yêu cầu
-        tới các trang), để danh sách hiện ngay "Có bản Việt hóa dạng mod" mà không cần bấm vào từng game."""
+        """Tìm bản mod Việt hóa cho mọi game chưa có tiếng Việt (chạy nền, mỗi lúc chỉ 3 game để không dồn yêu cầu
+        tới các trang; trang báo quá nhiều yêu cầu thì dừng, lần mở app sau tìm tiếp), để danh sách hiện ngay "Có bản Việt hóa dạng mod" mà không cần bấm vào từng game."""
         if not self.s.community_lookup or getattr(self, "_mods_all_running", False):
             return
         games = [g for g in self.games + self.owned
-                 if (refresh or g.key not in self.mods) and g.key not in self._mods_busy
+                 if (refresh or g.key not in self.mods or g.key in self._mods_stale) and g.key not in self._mods_busy
                  and self._category(g) in ("none", "unknown", "paid")]
         if not games:
             return
         self._mods_all_running = True
         for g in games:
             self._mods_busy.add(g.key)
-        self.task_start("mods", "Đang tìm bản mod Việt hóa cho các game", len(games))
+        games.sort(key=lambda g: g.key in self.mods)     # game chưa tra lần nào trước
+        missing = sum(g.key not in self.mods for g in games)
+        if missing or refresh:                           # chỉ làm mới kết quả cũ thì chạy êm ở nền
+            self.task_start("mods", "Đang tìm bản mod Việt hóa cho các game", missing or len(games))
 
         def work():
+            def find(g):
+                try:
+                    return sources.find_sources(g.name, g.appid, refresh=refresh)
+                except Exception as e:
+                    return [], {"": str(e)}
+
             try:
-                for i, g in enumerate(games, 1):
-                    try:
-                        items, _err = sources.find_sources(g.name, g.appid, refresh=refresh)
-                    except Exception:
-                        items = []
-                    self.mods_found.emit(g.key, items)
-                    self.task_progress.emit("mods", i, len(games))
+                for i, (g, (items, err)) in enumerate(pmap(find, games, workers=3), 1):
+                    if items or not err:
+                        self.mods_found.emit(g.key, items)
+                    if missing and not refresh and i == missing:
+                        self.mods_shown.emit()           # phần còn lại chỉ là làm mới
+                    self.task_progress.emit("mods", i, len(games) if refresh else missing or len(games))
+                    if any("429" in e for e in err.values()):
+                        self.vn_status.emit("", "Trang mod đang giới hạn số lần tra, phần còn lại sẽ tìm ở lần mở sau.")
+                        break
                 self.mods_all_done.emit()
             except (RuntimeError, TypeError):
                 pass  # cửa sổ đã đóng
@@ -1509,11 +1554,14 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     def _on_mods_all_done(self):
         self._mods_all_running = False
+        self._mods_busy.clear()
         self.task_end("mods")
         self._filter()
+        if self.current():
+            self._show_vn(self.current())
 
     def _on_mods(self, key: str, items):
-        self._mods_busy.discard(key)
+        self._mods_busy.discard(key); self._mods_stale.discard(key)
         self.mods[key] = items
         r = self._row_of(key)
         if r >= 0:
@@ -1628,6 +1676,8 @@ class MainWindow(FramelessMixin, QMainWindow):
 
         def work():
             try:
+                if not refresh and not self.lib_news:    # hiện ngay tin lần trước, rồi mới tải tin mới
+                    self.lib_news_cached.emit(steam_news.cached_library_news(games))
                 items = steam_news.library_news(games, refresh=refresh,
                                                 progress=lambda d, t: self.task_progress.emit("news", d, t))
                 self.lib_news_done.emit(items)
@@ -1636,11 +1686,18 @@ class MainWindow(FramelessMixin, QMainWindow):
 
         threading.Thread(target=work, daemon=True).start()
 
+    def _on_cached_news(self, items):
+        self.lib_news = items
+        if items:
+            self.task_end("news")
+        self._update_bell()
+
     def _on_lib_news(self, items):
         self._news_running = False
         self.lib_news = items
         self.task_end("news")
         self._update_bell()
+        self._update_summary()
         n = self._new_count()
         if n:
             games = list(dict.fromkeys(i.game for i in items if self.seen.is_new(i)))
@@ -1794,13 +1851,19 @@ class MainWindow(FramelessMixin, QMainWindow):
             self._render_wish()
             return
         self._wish_running = True
-        self.task_start("wish", "Đang kiểm tra giá trong wishlist", 0)
         sid = user.steamid64
+        if not self.wish:                                # hiện ngay giá lần trước trong lúc kiểm tra giá mới
+            self.wish = steam_wishlist.cached_items(sid)
+            if self.wish:
+                self._render_wish(); self._update_bell()
+        if force or not self.wish:
+            self.task_start("wish", "Đang kiểm tra giá trong wishlist", 0)
 
         def work():
             try:
                 items, alerts = steam_wishlist.load_wishlist(
                     sid, history=self.prices, progress=lambda d, t: self.task_progress.emit("wish", d, t))
+                steam_wishlist.save_items(sid, items)
                 self.wish_done.emit(items, alerts, "")
             except (RuntimeError, TypeError):
                 pass
