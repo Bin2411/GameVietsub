@@ -26,10 +26,10 @@ jobs:
       - name: Gắn kho cập nhật và kiểm tra số phiên bản
         run: python scripts/make_release.py prepare
       - name: Build bản .exe
-        run: pyinstaller --noconfirm --windowed --name GameVietsub --collect-all UnityPy --collect-data fontTools run_app.py
+        run: pyinstaller --noconfirm --windowed --name GameVietsub --collect-all UnityPy --collect-all TypeTreeGeneratorAPI --collect-data fontTools --add-data "vietsub/data;vietsub/data" run_app.py
       - name: Đóng gói
         run: python scripts/make_release.py package
       - name: Tạo bản phát hành
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" release/GameVietsub-src.zip release/GameVietsub-windows.zip release/SHA256SUMS.txt --title "GameVietsub ${{ github.ref_name }}" --generate-notes
+        run: gh release create "${{ github.ref_name }}" release/GameVietsub-src.zip release/GameVietsub-windows.zip release/SHA256SUMS.txt --title "GameVietsub ${{ github.ref_name }}" --notes-file release/NOTES.md
