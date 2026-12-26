@@ -7,12 +7,13 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from html import escape as html_escape
 from pathlib import Path
 
 from PySide6.QtCore import QEasingCurve, QObject, QRectF, Qt, QVariantAnimation, Signal
 from PySide6.QtGui import QColor, QFont, QFontDatabase, QLinearGradient, QPainter, QPainterPath, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel,
-                               QProgressBar, QScrollArea, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QScrollArea, QVBoxLayout, QWidget)
 
 from vietsub.fonts import font_family_name, missing_glyphs, system_vietnamese_fonts
 
@@ -494,6 +495,42 @@ def _mini_pill(text: str, color: str) -> QLabel:
     lb.setStyleSheet(f"QLabel {{ background: rgba({c.red()},{c.green()},{c.blue()},0.18); color: {c.lighter(120).name()};"
                      " border-radius: 8px; padding: 1px 8px; font-size: 8pt; font-weight: 700; }")
     return lb
+
+
+class VietsubRow(QFrame):
+    """Một bản Việt hóa có sẵn: tên nhóm / mod, miễn phí hay VIP, ngày cập nhật, còn theo kịp game không, nút mở trang."""
+    open_url = Signal(str)
+
+    def __init__(self, name: str, tag: tuple[str, str] | None, meta: str, state: tuple[str, str] | None, note: str,
+                 url: str, parent=None):
+        super().__init__(parent)
+        self.url = url
+        self.setObjectName("vsRow")
+        self.setStyleSheet(f"QFrame#vsRow {{ background: rgba(255,255,255,0.04); border-radius: 8px; }}"
+                           f"QFrame#vsRow:hover {{ background: {theme.ROW_HOVER}; }}")
+        lay = QHBoxLayout(self); lay.setContentsMargins(12, 9, 10, 9); lay.setSpacing(10)
+        col = QVBoxLayout(); col.setSpacing(3)
+        top = QHBoxLayout(); top.setSpacing(8)
+        t = QLabel(name); t.setTextFormat(Qt.PlainText); t.setWordWrap(True); t.setStyleSheet("font-weight: 700;")
+        top.addWidget(t, 1 if len(name) > 24 else 0)
+        if tag:
+            top.addWidget(_mini_pill(*tag), 0, Qt.AlignVCenter)
+        if len(name) <= 24:
+            top.addStretch(1)
+        col.addLayout(top)
+        if meta or state:
+            line = QLabel("  ·  ".join(([f"<span style='color:{state[1]}'>{state[0]}</span>"] if state else [])
+                                       + ([html_escape(meta)] if meta else [])))
+            line.setTextFormat(Qt.RichText); line.setWordWrap(True)
+            line.setStyleSheet(f"color: {theme.MUTED}; font-size: 9pt;")
+            col.addWidget(line)
+        if note:                                         # lý do chi tiết chỉ hiện khi rê chuột, để danh sách gọn
+            self.setToolTip(f"<p style='white-space: pre-wrap'>{html_escape(note)}</p>")
+        lay.addLayout(col, 1)
+        self.btn = QPushButton("Mở trang ↗"); self.btn.setCursor(Qt.PointingHandCursor)
+        self.btn.setToolTip(url)
+        self.btn.clicked.connect(lambda: self.open_url.emit(self.url))
+        lay.addWidget(self.btn, 0, Qt.AlignVCenter)
 
 
 class NewsRow(QFrame):

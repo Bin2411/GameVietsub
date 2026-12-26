@@ -89,7 +89,7 @@ def test_app_shows_outdated_notes_and_notifications(tmp_path):
     change = F.Change(g.key, "G", "outdated", "Cánh Cụt Team", tr.url)
     w._on_fresh({g.key: [F.Fresh("Cánh Cụt Team", tr.url, "outdated", 1.0, "nhóm ghi bản Việt hóa đã cũ")]},
                 [change])
-    assert "đã cũ" in w.vn_box.text() and w.list.item(0, 2).text().startswith("⚠")
+    assert "Đã cũ" in str(w._vs_shown) and "Nhóm ghi bản Việt hóa đã cũ" in str(w._vs_shown) and w.list.item(0, 2).text().startswith("⚠")
     n = [i for i in w._all_notifs() if "vietsub" in i.tags]
     assert n and "đã cũ" in n[0].title and w.seen.is_new(n[0])
     w._open_news_item(n[0])

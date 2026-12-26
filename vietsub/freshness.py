@@ -180,6 +180,11 @@ def assess_game(matches: list, mods: list, infos: dict[str, PageInfo], news: lis
     full = sorted((s for s in mods if s.full_game), key=lambda s: -s.popularity)[:2]   # 2 bản mod phổ biến nhất
     for s in full:
         out.append(assess(f"{s.site_name}: {s.title}", s.url, s.updated, False, majors))
+    # chỉ đọc được vài tin gần nhất: bản dịch cũ hơn tin xa nhất thì không đủ căn cứ để nói "theo kịp bản game"
+    oldest = min((n.date for n in news), default=0)
+    for f in out:
+        if f.status == "ok" and f.updated < oldest:
+            f.status = "unknown"
     return out
 
 
@@ -188,7 +193,7 @@ def app_translation_note(game_updated: int, backup_time: float) -> str:
     if game_updated and backup_time and game_updated > backup_time + 600:
         return (f"Game được Steam cập nhật ngày {fmt_date(game_updated)}, sau khi app Việt hóa "
                 f"({fmt_date(backup_time)}): chữ mới (nếu có) còn tiếng Anh hoặc game đã trả về file gốc. Bấm "
-                "\"Dịch tiếp / dịch lại\": phần đã dịch lấy từ bộ nhớ dịch (miễn phí), chỉ tốn tiền cho chữ mới.")
+                "\"Dịch lại\": phần đã dịch lấy từ bộ nhớ dịch (miễn phí), chỉ tốn tiền cho chữ mới.")
     return ""
 
 

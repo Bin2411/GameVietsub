@@ -213,11 +213,21 @@ class BackupManager:
                                                             "files": kept}, ensure_ascii=False, indent=1),
                                                 encoding="utf-8")
             log(f"Đã giữ lại bản Việt hóa ({len(kept)} file) tại {snap} để kiểm tra hoặc áp dụng lại.")
+            if not skipped:                       # bản mới đủ file thì mới bỏ các bản cũ hơn
+                self._prune_snapshots(snap, log)
         if not self.manifest["files"]:
             shutil.rmtree(self.files_dir, ignore_errors=True)
             if all(p.name == "manifest.json" for p in self.dir.iterdir()):   # không còn gì giữ lại: bỏ cả thư mục
                 shutil.rmtree(self.dir, ignore_errors=True)
         return ok, skipped
+
+    def _prune_snapshots(self, keep: Path, log) -> None:
+        """Mỗi game chỉ giữ một bản dịch cũ: mỗi bản là nguyên file game (có game gần 3 GB), để dồn sẽ đầy ổ."""
+        old = [p for p in self.snapshots() if p.name < keep.name]
+        for p in old:
+            shutil.rmtree(p, ignore_errors=True)
+        if old:
+            log(f"Đã xóa {len(old)} bản dịch cũ hơn, chỉ giữ bản mới nhất.")
 
     def snapshots(self) -> list[Path]:
         """Các bản Việt hóa đã giữ lại, mới nhất trước."""

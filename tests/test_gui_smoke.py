@@ -89,12 +89,11 @@ def test_detail_panel_by_category_and_worker_thread(tmp_path):
     w._filter()
     w.list.selectRow(0)
     assert w.stack.currentIndex() == 1
-    assert not w.ai_card.isHidden()                                   # chưa có: hiện phần dịch
     assert not w.btn_go.isHidden() and w.plan_box.isHidden()          # gọn: chỉ một nút
     assert w.restore_card.isHidden()                                  # chưa dịch bằng app: không có nút khôi phục
     cat["v"] = "steam"
     w._show_ai()
-    assert w.ai_card.isHidden()                                       # có sẵn: chỉ ghi chú
+    assert w.btn_go.isHidden()                                        # có sẵn: chỉ ghi chú
     assert w.vn_box.text().count("<br>") == 0                         # một dòng, không link tải
 
     # kết quả việc nền phải được xử lý trên luồng giao diện (trước đây chạy trên luồng nền -> treo)

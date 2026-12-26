@@ -1,6 +1,10 @@
+import atexit
 import json
+import os
+import shutil
 import socket
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -22,19 +26,27 @@ def _local_only(host, *args, **kwargs):
 socket.getaddrinfo = _local_only
 
 
-@pytest.fixture(autouse=True)
-def app_home(tmp_path, monkeypatch):
-    home = tmp_path / "apphome"
-    monkeypatch.setenv("GAMEVIETSUB_HOME", str(home))
-    from vietsub import sources                       # test không gọi Nexus / Steam Community thật
+# Luồng nền của test giao diện còn chạy sau khi test xong, nên khóa cho cả phiên chứ không theo từng test:
+# không gọi hàm mạng thật và không ghi vào thư mục dữ liệu thật của app.
+os.environ["GAMEVIETSUB_HOME"] = tempfile.mkdtemp(prefix="gamevietsub-test-")
+atexit.register(shutil.rmtree, os.environ["GAMEVIETSUB_HOME"], ignore_errors=True)
 
-    def offline(*_a, **_k):
-        raise OSError("mạng bị tắt trong test")
-    monkeypatch.setattr(sources, "_get", offline)
-    monkeypatch.setattr(sources, "_post_json", offline)
-    from vietsub import freshness, news
-    monkeypatch.setattr(freshness, "_get", offline)
-    monkeypatch.setattr(news, "_fetch", offline)
+from vietsub import freshness, news, sources  # noqa: E402
+
+REAL_GET = sources._get                       # cho test cần thử chính hàm này
+
+
+def _offline(*_a, **_k):
+    raise OSError("mạng bị tắt trong test")
+
+
+sources._get = sources._post_json = freshness._get = news._fetch = _offline
+
+
+@pytest.fixture(autouse=True)
+def app_home(tmp_path_factory, monkeypatch):
+    home = tmp_path_factory.mktemp("apphome")   # tách khỏi tmp_path để luồng nền không làm bẩn thư mục của test
+    monkeypatch.setenv("GAMEVIETSUB_HOME", str(home))
     return home
 
 

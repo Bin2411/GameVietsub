@@ -18,10 +18,10 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QButtonGroup, QC
 
 from gui import shortcut, theme
 from gui.chrome import (FloatingBar, FramelessMixin, IconButton, NavBar, ProfilePill, SectionTitle, StarBackground,
-                        TitleBar, ToolCard)
+                        TitleBar, ToolCard, line_icon)
 from gui.grid import Card, GameGrid
 from gui.details import (AchievementRow, AchievementsDialog, FontPicker, HeroBanner, ImageLoader, NewsRow,
-                         NotificationPanel, StatTile, WishDetail,
+                         NotificationPanel, StatTile, VietsubRow, WishDetail,
                          fmt_ago, fmt_hours, fmt_size, stat_grid)
 from vietsub.backup import BackupManager
 from vietsub import news as steam_news
@@ -66,7 +66,7 @@ TIME_FILTERS = [("Tất cả", None), ("Chưa chơi", lambda g: g.playtime_min =
 INSTALL_FILTERS = [("installed", "Đã cài"), ("owned", "Chưa cài (đã mua)"), ("updating", "Đang tải / cập nhật")]
 VN_CHECKS = [("steam", "Steam có sẵn tiếng Việt"), ("free", "Có bản Việt hóa miễn phí"),
              ("mod", "Có bản Việt hóa dạng mod"), ("paid", "Chỉ có bản trả phí"), ("none", "Chưa có Việt hóa"),
-             ("app", "Đã Việt hóa bằng app")]
+             ("app", "Dịch AI bằng app")]
 TIME_CHECKS = [(str(i), t) for i, (t, c) in enumerate(TIME_FILTERS) if c]
 FILTER_GROUPS = [("inst", "TRẠNG THÁI CÀI", INSTALL_FILTERS), ("vn", "TIẾNG VIỆT", VN_CHECKS),
                  ("time", "THỜI GIAN CHƠI", TIME_CHECKS)]
@@ -308,8 +308,8 @@ class SettingsDialog(QDialog):
 
 
 class MainWindow(FramelessMixin, QMainWindow):
-    INTRO_AI = ("App sẽ quét file chữ tiếng Anh của game, tính chi phí dự kiến và cho bạn xem trước chữ tiếng Việt "
-                "bằng font của game. Chưa tốn tiền cho tới khi bạn bấm \"Bắt đầu dịch\".")
+    TIP_GO = ("Quét file chữ của game, tính chi phí và cho xem trước chữ tiếng Việt.\n"
+              "Chưa tốn tiền cho tới khi bạn bấm \"Bắt đầu dịch\".")
     update_found = Signal(object)
     vn_status = Signal(str, object)    # khóa game, VNStatus (từ luồng tra cứu nền)
     vn_done = Signal(str)
@@ -506,8 +506,8 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.images = ImageLoader(self)
         self.detail = QWidget()
         cols = QHBoxLayout(self.detail); cols.setContentsMargins(0, 0, 8, 0); cols.setSpacing(16)
-        dl = QVBoxLayout(); dl.setSpacing(12)            # trái: ảnh, thông tin, tin cập nhật
-        dr = QVBoxLayout(); dr.setSpacing(12)            # phải: tình trạng tiếng Việt và phần dịch
+        dl = QVBoxLayout(); dl.setSpacing(12)            # trái: ảnh, thông tin, thành tựu
+        dr = QVBoxLayout(); dr.setSpacing(12)            # phải: tiếng Việt, phần dịch, thao tác nhanh, tin
         cols.addLayout(dl, 3); cols.addLayout(dr, 2)
 
         # --- ảnh bìa + thông tin kiểu Steam
@@ -546,21 +546,25 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.vn_box.setOpenExternalLinks(False)
         self.vn_box.linkActivated.connect(self.show_mods)
         self.vn_box.setTextInteractionFlags(Qt.TextBrowserInteraction)
-        vl.addWidget(s1); vl.addWidget(self.vn_box)
+        # các bản Việt hóa có sẵn của nhóm / mod, mỗi bản một dòng kèm nút mở trang chính thức
+        self.vs_box = QWidget(); self.vs_list = QVBoxLayout(self.vs_box)
+        self.vs_list.setContentsMargins(0, 6, 0, 0); self.vs_list.setSpacing(6)
+        self._vs_shown: list = []
+        # nút dịch / cài / dừng nằm bên phải, cùng hàng với dòng tình trạng
+        self.vn_row = QHBoxLayout(); self.vn_row.setSpacing(12); self.vn_row.addWidget(self.vn_box, 1)
+        self.job_box = QWidget(); self.job_lay = QVBoxLayout(self.job_box)       # tiến trình lúc đang dịch
+        self.job_lay.setContentsMargins(0, 8, 0, 0); self.job_lay.setSpacing(8)
+        vl.addWidget(s1); vl.addLayout(self.vn_row); vl.addWidget(self.job_box); vl.addWidget(self.vs_box)
+        self.vs_box.hide()
         dr.addWidget(vn_card)
 
         # --- Việt hóa bằng AI (chỉ cho game chưa có tiếng Việt / bản miễn phí)
-        self.ai_card = QFrame(); self.ai_card.setObjectName("card")
-        al = QVBoxLayout(self.ai_card); al.setContentsMargins(18, 12, 18, 14); al.setSpacing(10)
-        s2 = QLabel("DỊCH VIỆT HÓA BẰNG AI"); s2.setObjectName("sectionTitle")
-        self.ai_intro = QLabel(self.INTRO_AI)
-        self.ai_intro.setWordWrap(True); self.ai_intro.setObjectName("muted")
-        self.btn_go = QPushButton("🌐  Dịch Việt hóa"); self.btn_go.setObjectName("primary")
-        self.btn_go.setToolTip("Quét game và tính chi phí (không tốn phí)")
+        self.btn_go = QPushButton("Dịch ngay"); self.btn_go.setObjectName("primary")
+        self.btn_go.setToolTip(self.TIP_GO)
+        self._translating = False
         self.steps = StepBar()
         self.bar = SmoothProgress()
         self.bar_text = QLabel(""); self.bar_text.setObjectName("muted")
-        self.engine = QLabel(""); self.engine.setObjectName("muted"); self.engine.setWordWrap(True)
         # kết quả quét: số dòng, chi phí, font
         self.plan_box = QWidget()
         pb = QVBoxLayout(self.plan_box); pb.setContentsMargins(0, 0, 0, 0); pb.setSpacing(10)
@@ -597,26 +601,27 @@ class MainWindow(FramelessMixin, QMainWindow):
                       (self.btn_compare, self.compare_models),
                       (self.btn_cancel, self.cancel)):
             b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor)
-        self.btn_install = QPushButton("⬇  Cài trong Steam"); self.btn_install.setObjectName("primary")
-        self.btn_install.setToolTip("Mở hộp cài đặt của Steam cho game này")
+        self.btn_install = QPushButton("Cài để dịch"); self.btn_install.setObjectName("primary")
+        self.btn_install.setToolTip("Mở hộp cài đặt của Steam. Cài xong game tự hiện trong danh sách để Việt hóa.")
+        self.btn_install.setCursor(Qt.PointingHandCursor)
         self.btn_install.clicked.connect(self.install_in_steam); self.btn_install.hide()
-        al.addWidget(s2); al.addWidget(self.ai_intro); al.addWidget(self.btn_go, 0, Qt.AlignLeft)
-        al.addWidget(self.btn_install, 0, Qt.AlignLeft)
-        al.addWidget(self.steps); al.addWidget(self.bar); al.addWidget(self.bar_text)
-        al.addWidget(self.engine); al.addWidget(self.btn_cancel, 0, Qt.AlignLeft)
+        for b in (self.btn_go, self.btn_install, self.btn_cancel):
+            self.vn_row.addWidget(b, 0, Qt.AlignTop)
+        self.btn_cancel.hide()
+        for w_ in (self.steps, self.bar, self.bar_text):
+            self.job_lay.addWidget(w_)
+        self.bar_text.setWordWrap(True); self.job_box.hide()
         self.plan_dlg = PlanDialog(self.plan_box, self)
         self.plan_dlg.btn_live.clicked.connect(self.enable_live_only)       # kết quả quét hiện trong popup
         self.plan_dlg.rejected.connect(self._drop_plan)
-        dr.addWidget(self.ai_card)
 
         # --- game đã được app Việt hóa: khôi phục / áp dụng lại
+        self._old_only = False                       # chỉ còn bản dịch cũ được giữ lại, không dùng trong game
         self.restore_card = QFrame(); self.restore_card.setObjectName("card")
         rl = QVBoxLayout(self.restore_card); rl.setContentsMargins(18, 12, 18, 14); rl.setSpacing(8)
-        s4 = QLabel("BẢN VIỆT HÓA CỦA APP"); s4.setObjectName("sectionTitle")
-        self.restore_text = QLabel(""); self.restore_text.setWordWrap(True)
+        s4 = QLabel("BẢN DỊCH CỦA APP"); s4.setObjectName("sectionTitle")
         rrow = QHBoxLayout(); rrow.setSpacing(8)
         self.btn_restore = QPushButton("↩  Khôi phục ngôn ngữ gốc"); self.btn_restore.setObjectName("danger")
-        self.btn_restore.setToolTip("Trả file gốc về cho game. Bản dịch vẫn được giữ lại để kiểm tra/áp dụng lại.")
         self.btn_reapply = QPushButton("Áp dụng lại bản dịch")
         self.btn_font = QPushButton("Đổi font")
         self.btn_open_tr = QPushButton("Mở thư mục bản dịch"); self.btn_open_tr.setObjectName("ghost")
@@ -624,7 +629,7 @@ class MainWindow(FramelessMixin, QMainWindow):
                       (self.btn_font, self.fonts), (self.btn_open_tr, self.open_translated)):
             b.clicked.connect(fn); b.setCursor(Qt.PointingHandCursor); rrow.addWidget(b)
         rrow.addStretch(1)
-        rl.addWidget(s4); rl.addWidget(self.restore_text); rl.addLayout(rrow)
+        rl.addWidget(s4); rl.addLayout(rrow)
         dr.addWidget(self.restore_card)
 
         # --- tin cập nhật của game (thông báo chính thức trên Steam)
@@ -639,8 +644,10 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.update_line = QLabel(""); self.update_line.setWordWrap(True)
         self.news_list = QVBoxLayout(); self.news_list.setSpacing(2)
         nl.addLayout(nh); nl.addWidget(self.update_line); nl.addLayout(self.news_list)
-        dl.addWidget(self.news_card)
+        dr.addWidget(self._build_quick_card())
+        dr.addWidget(self.news_card)
         dl.addStretch(1); dr.addStretch(1)
+        self.left_col, self.right_col = dl, dr
 
         scroll = QScrollArea(); scroll.setWidgetResizable(True); scroll.setFrameShape(QFrame.NoFrame)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -845,7 +852,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         new = [g.name for g in self.owned if g.appid not in before]
         if new and before:
             self.log("Tài khoản Steam vừa có thêm (chưa cài): " + ", ".join(new))
-            self.toast(f"Steam vừa có game mới: {', '.join(new[:3])}. Chọn game rồi bấm \"Cài trong Steam\"; cài xong "
+            self.toast(f"Steam vừa có game mới: {', '.join(new[:3])}. Chọn game rồi bấm nút cài; cài xong "
                        "app tự hiện để Việt hóa.", "ok")
         elif new:
             self.log(f"Đã đọc {len(new)} game đã mua trên Steam nhưng chưa cài (ghi \"chưa cài\" trong danh sách).")
@@ -944,7 +951,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         if soft or (cat == "unknown" and not active):  # đang tra (pending) thì chưa mời dịch
             action = "CÀI ĐỂ DỊCH" if g.source == "owned" else "DỊCH NGAY" if ready else ""
         if active:
-            text, color = "Đã Việt hóa bằng app", theme.GREEN
+            text, color = "Dịch AI bằng app", theme.GREEN
         elif g.source == "owned":
             text = f"Chưa cài · {text}"
         elif not ready:
@@ -1021,7 +1028,7 @@ class MainWindow(FramelessMixin, QMainWindow):
     def _filter_keys(self, g: Game) -> dict[str, set[str]]:
         """Các ô lọc mà game này khớp, theo từng nhóm."""
         vn = {self._category(g)}
-        if self._app_translated(g):
+        if self._app_active(g) or self._app_translated(g) and not vn & {"steam", "free"}:
             vn.add("app")
         return {"inst": {install_state(g)}, "vn": vn,
                 "time": {k for k, _ in TIME_CHECKS if TIME_FILTERS[int(k)][1](g)}}
@@ -1154,13 +1161,18 @@ class MainWindow(FramelessMixin, QMainWindow):
         self.t_2wk.set(fmt_hours(g.playtime_2wks_min) if g.playtime_2wks_min else "—")
         self.t_last.set(fmt_ago(g.last_played) if g.source in ("steam", "owned") else "—")
         self.t_size.set(fmt_size(g.size_bytes))
+        self._show_quick(g)
         self._show_news_for(g)
         user = current_user(root) if root else None
         self._achs = (achievements(root, user, g.appid) or []) if g.source == "steam" else []
         while self.ach_list.count():
             it = self.ach_list.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide(); it.widget().deleteLater()
+        # game không có thành tựu: tin cập nhật nằm ở cột trái để cột này không trống
+        col = self.right_col if self._achs else self.left_col
+        if col.indexOf(self.news_card) < 0:              # đã ở đúng cột thì giữ nguyên, chèn lại sẽ rơi xuống dưới khoảng co giãn
+            col.insertWidget(col.count() - 1, self.news_card)
         if not self._achs:
             self.ach_box.hide()
             return
@@ -1175,6 +1187,13 @@ class MainWindow(FramelessMixin, QMainWindow):
             self.ach_list.addWidget(lb)
         for a in recent:
             self.ach_list.addWidget(AchievementRow(a, self.images))
+        # vài thành tựu chưa đạt để biết làm gì tiếp; loại ẩn (không có mô tả) xếp sau
+        todo = sorted((a for a in self._achs if not a.unlocked), key=lambda a: a.hidden)[:5 - len(recent)]
+        if todo and recent:
+            lb = QLabel("CHƯA ĐẠT"); lb.setObjectName("sectionTitle"); lb.setContentsMargins(0, 8, 0, 2)
+            self.ach_list.addWidget(lb)
+        for a in todo:
+            self.ach_list.addWidget(AchievementRow(a, self.images))
 
     def show_achievements(self):
         g = self.current()
@@ -1183,27 +1202,31 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     # ------------------------------------------------------------ phần dịch bằng AI
     def _show_ai(self):
-        """Game đã có tiếng Việt (Steam hoặc bản miễn phí) thì không cần phần dịch bằng AI."""
+        """Nút bên phải dòng tình trạng: "Dịch ngay", hoặc "Cài để dịch" khi chưa cài.
+        Game đã có tiếng Việt (Steam hoặc bản miễn phí) thì không cần dịch bằng AI."""
         g = self.current()
         cat = self._category(g) if g else "unknown"
         owned = bool(g and g.source == "owned")
-        self.ai_card.setVisible(owned or cat not in ("steam", "free"))
+        if self._old_only:                           # đã có tiếng Việt sẵn thì khỏi mời áp dụng lại bản dịch cũ
+            self.restore_card.setVisible(cat not in ("steam", "free"))
+        self.btn_install.setVisible(owned)
+        self.btn_install.setText("Cài game" if cat in ("steam", "free") else "Cài để dịch")
+        self.btn_go.setVisible(bool(g) and not owned and not self._translating and cat not in ("steam", "free"))
+
+    def _go_text(self, g: Game | None) -> str:
+        return "Dịch lại" if g and self._app_active(g) else "Dịch ngay"
 
     def _reset_ai(self):
-        """Trạng thái gọn: chỉ một nút "Dịch Việt hóa"."""
-        g = self.current()
-        owned = bool(g and g.source == "owned")
-        self.ai_intro.setText("Game đã mua nhưng chưa cài nên app chưa đọc được chữ của game. Bấm \"Cài trong Steam\": "
-                              "cài xong game tự hiện trong danh sách để Việt hóa." if owned else self.INTRO_AI)
-        self.ai_intro.show(); self.btn_go.setVisible(not owned); self.btn_install.setVisible(owned)
-        for w_ in (self.steps, self.bar, self.bar_text, self.engine, self.plan_box, self.btn_cancel):
+        """Trạng thái gọn: chỉ một nút "Dịch ngay" ("Dịch lại" khi game đang dùng bản dịch của app)."""
+        self.btn_go.setText(self._go_text(self.current()))
+        for w_ in (self.job_box, self.plan_box, self.btn_cancel):
             w_.hide()
         self.steps.set_state(-1)
         self.bar.animate_to(0, 1); self.bar_text.setText("")
         self._show_ai()
 
     def _drop_plan(self):
-        """Đóng popup (nút Đóng / X) mà chưa dịch: bỏ kết quả quét, về lại nút "Dịch Việt hóa"."""
+        """Đóng popup (nút Đóng / X) mà chưa dịch: bỏ kết quả quét, về lại nút "Dịch ngay"."""
         self._plan = None
         if self.plan_dlg.scanning:                     # đóng lúc đang quét: bỏ kết quả khi quét xong
             self._scan_dropped = True
@@ -1214,9 +1237,16 @@ class MainWindow(FramelessMixin, QMainWindow):
         self._idle("", -1)
 
     def _refresh_restore(self, g: Game | None):
+        """Thẻ "Bản dịch của app": chỉ có nút, chi tiết nằm trong chú thích khi rê chuột."""
         if g:                                   # vừa dịch / khôi phục xong: thẻ bìa đổi trạng thái theo
-            self._app_tr.pop(g.key, None); self._app_on.pop(g.key, None)
+            self._app_tr.pop(g.key, None); was = self._app_on.pop(g.key, None)
             self.grid.update_card(self._card(g))
+            if was is not None and was != self._app_active(g):
+                self._show_vn(g)
+                if self.btn_go.text() in ("Dịch ngay", "Dịch lại"):
+                    self.btn_go.setText(self._go_text(g))
+        self._old_only = False
+        self.btn_go.setToolTip(self.TIP_GO)
         if not g or g.source == "owned":
             self.restore_card.hide()
             return
@@ -1226,31 +1256,28 @@ class MainWindow(FramelessMixin, QMainWindow):
                 b.hide()
             n = len(runtime.read_translations(g.path))
             self.btn_restore.setText("↩  Gỡ chế độ dịch khi chạy")
-            self.restore_text.setText(f"✓ Game đang dùng chế độ dịch khi chạy ({n:,} câu đã dịch, không sửa file nào của "
-                                      "game). Trong game bấm Alt+T để bật/tắt tiếng Việt."
-                                      + (" Câu mới gặp khi chơi được app dịch thêm khi app đang mở."
-                                         if self.s.live_translate else ""))
+            self.btn_restore.setToolTip(f"Đang dịch khi chạy ({n:,} câu), không sửa file game.\n"
+                                        "Trong game bấm Alt+T để bật/tắt tiếng Việt.")
             return
         self.btn_restore.setText("↩  Khôi phục ngôn ngữ gốc")
         bm = BackupManager(g.key, g.path)
         active, snaps = bm.has_backup(), bm.snapshots()
-        self.restore_card.setVisible(active or bool(snaps))
+        self._old_only = not active and bool(snaps)
+        self.restore_card.setVisible(active or self._old_only and self._category(g) not in ("steam", "free"))
         self.btn_restore.setVisible(active)
         self.btn_font.setVisible(active)
         self.btn_reapply.setVisible(not active and bool(snaps))
         self.btn_open_tr.setVisible(bool(snaps))
         if active:
-            n = len(bm.manifest.get("files", {}))
             when = max((e.get("time", 0) for e in bm.manifest.get("files", {}).values()), default=0)
             note = freshness.app_translation_note(g.last_updated, when)
-            self.restore_text.setText(f"✓ Game đang dùng bản Việt hóa của app ({n} file đã sửa, bản gốc đã sao lưu). "
-                                      "Nếu game lỗi hoặc không mở được, bấm \"Khôi phục ngôn ngữ gốc\": file gốc được "
-                                      "trả lại, còn bản dịch vẫn được giữ để kiểm tra hoặc áp dụng lại."
-                                      + (f"\n\n⚠ {note}" if note else ""))
+            self.btn_restore.setToolTip("Trả file gốc về cho game, dùng khi game lỗi hoặc không mở được.\n"
+                                        "Bản dịch vẫn được giữ để áp dụng lại.")
+            self.btn_go.setToolTip(f"<p>{note}</p>" if note else self.TIP_GO)
         else:
-            when = snaps[0].name if snaps else ""
-            self.restore_text.setText(f"Game đang dùng ngôn ngữ gốc. Bản dịch cũ của app vẫn được giữ lại ({when}): "
-                                      "có thể mở ra kiểm tra hoặc áp dụng lại mà không tốn phí.")
+            d = snaps[0].name[:8] if snaps else ""       # tên thư mục: 20261224-175821
+            when = f" ngày {d[6:]}/{d[4:6]}/{d[:4]}" if len(d) == 8 and d.isdigit() else ""
+            self.btn_reapply.setToolTip(f"Dùng lại bản dịch{when}, không tốn phí.")
 
     def _set_badges(self, items: list[tuple[str, str]]):
         while self.badge_row.count():
@@ -1370,6 +1397,7 @@ class MainWindow(FramelessMixin, QMainWindow):
     def _show_vn(self, g: Game | None):
         if not g:
             self.vn_box.setText("")
+            self._show_versions([])
             return
         badges = []
         if g.source == "manual":
@@ -1379,17 +1407,24 @@ class MainWindow(FramelessMixin, QMainWindow):
         elif not g.installed:
             badges.append(("Đang tải/cập nhật", theme.ORANGE))
         st = self.vn.get(g.key)
+        big = "font-size:12.5pt; font-weight:700"
+        by_app = f"<span style='color:{theme.GREEN}; {big}'>✓ Dịch AI bằng app</span>" if self._app_active(g) else ""
+        if st is None and by_app:
+            self._set_badges(badges)
+            self.vn_box.setText(by_app)
+            self._show_versions([])
+            return
         if st is None:
             self._set_badges(badges)
             self.vn_box.setText(f"<span style='color:{theme.MUTED}'>"
                                 + ("Đang tra tiếng Việt trên Steam và danh sách của các nhóm..." if self._vn_running
                                    else "Chưa tra tình trạng tiếng Việt (bật trong Cài đặt).") + "</span>")
+            self._show_versions([])
             return
         self._set_badges(badges)
         self._show_ai()
         text, color = VN_CATEGORY[st.category]
         cat = st.category
-        big = "font-size:12.5pt; font-weight:700"
         if cat == "steam":
             lines = [f"<span style='color:{color}; {big}'>✓ Đã có sẵn tiếng Việt trên Steam</span>"]
         elif cat == "free":
@@ -1403,35 +1438,107 @@ class MainWindow(FramelessMixin, QMainWindow):
         mods = self.mods.get(g.key, [])
         if cat not in ("steam", "free") and mods:
             full = sum(1 for m in mods if m.full_game)
-            sites = ", ".join(dict.fromkeys(m.site_name for m in mods))
             if full:
                 lines = [f"<span style='color:{theme.ACCENT_2}; {big}'>✓ Có bản Việt hóa dạng mod</span>"]
-            lines.append(f"<a href='mods' style='color:{theme.ACCENT_HOVER}'>Xem {len(mods)} bản trên {sites} ›</a>")
         elif cat not in ("steam", "free") and g.key in self._mods_busy:
             lines.append(f"<span style='color:{theme.MUTED}'>Đang tìm bản mod trên Nexus Mods, Steam Workshop…</span>")
-        if cat != "steam":
-            lines += self._fresh_lines(g)
+        if by_app and cat not in ("steam", "free"):
+            lines = [by_app]
+        rows = self._version_rows(g) if cat != "steam" else []
+        if mods and cat != "steam":
+            sites = ", ".join(dict.fromkeys(m.site_name for m in mods))
+            lines.append(f"<a href='mods' style='color:{theme.ACCENT_HOVER}'>Xem {len(mods)} bản mod trên {sites} ›</a>")
         self.vn_box.setText("<br>".join(lines))
+        self._show_versions(rows)
 
-    def _fresh_lines(self, g: Game) -> list[str]:
-        """Ghi chú khi bản Việt hóa đã cũ / có thể đã cũ so với bản game mới (bản vá lớn, DLC)."""
-        fr = self.fresh.get(g.key, [])
+    def _version_rows(self, g: Game) -> list[tuple]:
+        """Các bản Việt hóa có sẵn (tối đa 5), bản còn theo kịp game và miễn phí xếp trước."""
+        fresh = {f.url: f for f in self.fresh.get(g.key, [])}
+        states = {"ok": ("✓ Theo kịp bản game", theme.GREEN), "maybe": ("⚠ Có thể đã cũ", theme.GOLD),
+                  "outdated": ("⚠ Đã cũ", theme.ORANGE)}
+        order = {"ok": 0, "unknown": 1, "maybe": 2, "outdated": 3}
+        date = lambda ts: f"cập nhật {freshness.fmt_date(ts)}" if ts else ""
         out = []
-        for f in fr:
-            if f.status == "outdated":
-                out.append(f"<span style='color:{theme.ORANGE}'>⚠ Bản của <b>{html_escape(f.title)}</b> đã cũ: "
-                           f"{html_escape(f.reason)}.</span>")
-            elif f.status == "maybe":
-                out.append(f"<span style='color:{theme.GOLD}'>⚠ Bản của <b>{html_escape(f.title)}</b> có thể đã cũ: "
-                           f"{html_escape(f.reason)}.</span>")
-        ok = [f for f in fr if f.status == "ok"]
-        if out and ok:                                   # còn bản theo kịp game: chỉ ra luôn
-            best = max(ok, key=lambda f: f.updated)
-            out.append(f"<span style='color:{theme.GREEN}'>✓ Bản của <b>{html_escape(best.title)}</b> vẫn theo kịp "
-                       f"game (cập nhật {freshness.fmt_date(best.updated)}).</span>")
-        if out:
-            out.insert(0, "")
-        return out
+        st = self.vn.get(g.key)
+        for m in st.matches if st else []:
+            t, f = m.translation, fresh.get(m.translation.url)
+            tag = ("Miễn phí", theme.GREEN) if t.free else ("VIP", theme.ORANGE) if t.free is False else None
+            note = f.reason[:1].upper() + f.reason[1:] + "." if f and f.status in ("maybe", "outdated") else ""
+            if not m.exact:
+                note = f"Tên trên trang: {t.title}. Kiểm tra đúng phiên bản game trước khi tải. {note}".strip()
+            out.append((order.get(f.status if f else "unknown", 1), t.free is False,
+                        (t.group_name, tag, date((f and f.updated) or t.updated), states.get(f.status) if f else None,
+                         note, t.url)))
+        for m in sorted((m for m in self.mods.get(g.key, []) if m.full_game), key=lambda m: -m.popularity)[:2]:
+            f = fresh.get(m.url)
+            meta = "  ·  ".join(x for x in (date(m.updated), m.popularity_text) if x)
+            note = f.reason[:1].upper() + f.reason[1:] + "." if f and f.status in ("maybe", "outdated") else ""
+            out.append((order.get(f.status if f else "unknown", 1), False,
+                        (m.title, (m.site_name, theme.BLUE), meta, states.get(f.status) if f else None, note, m.url)))
+        out.sort(key=lambda x: x[:2])
+        return [r for _, _, r in out[:5]]
+
+    def _show_versions(self, rows: list[tuple]):
+        if rows == self._vs_shown:                       # không đổi thì khỏi vẽ lại
+            return
+        self._vs_shown = rows
+        while self.vs_list.count():
+            w = self.vs_list.takeAt(0).widget()
+            if w:
+                w.hide(); w.deleteLater()
+        for r in rows:
+            row = VietsubRow(*r)
+            row.open_url.connect(self._open_web)
+            self.vs_list.addWidget(row)
+        self.vs_box.setVisible(bool(rows))
+        if rows:
+            fade_in(self.vs_box, 220)
+
+    def _open_web(self, url: str):
+        """Mở trang của nhóm / mod trong trình duyệt. App không tự tải bản dịch."""
+        if url.startswith(("https://", "http://")):
+            QDesktopServices.openUrl(QUrl(url))
+
+    # ------------------------------------------------------------ thao tác nhanh
+    def _build_quick_card(self) -> QFrame:
+        self.quick_card = QFrame(); self.quick_card.setObjectName("card")
+        lay = QVBoxLayout(self.quick_card); lay.setContentsMargins(18, 12, 18, 14); lay.setSpacing(10)
+        t = QLabel("THAO TÁC NHANH"); t.setObjectName("sectionTitle"); lay.addWidget(t)
+        grid = QGridLayout(); grid.setSpacing(8)
+        self.quick = {}
+        for i, (key, icon, text, tip, fn) in enumerate((
+                ("play", "play", "Chơi", "Mở game qua Steam", self.play_game),
+                ("folder", "folder", "Thư mục game", "Mở thư mục cài game để chép file Việt hóa", self.open_game_folder),
+                ("check", "shield", "Kiểm tra file", "Quét virus file Việt hóa đã tải trước khi chạy", self.check_file),
+                ("helper", "gamepad", "Trợ lý game", "Hỏi đáp khi bị kẹt trong game", self.open_helper))):
+            b = QPushButton(line_icon(icon), "  " + text); b.setToolTip(tip); b.setCursor(Qt.PointingHandCursor)
+            b.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            b.clicked.connect(lambda _c=False, fn=fn: fn())
+            grid.addWidget(b, i // 2, i % 2); self.quick[key] = b
+        lay.addLayout(grid)
+        return self.quick_card
+
+    def _show_quick(self, g: Game):
+        self.quick_card.setVisible(g.source == "manual" or (g.source != "owned" and g.installed))
+        self.quick["play"].setEnabled(bool(g.appid))
+        self.quick["play"].setToolTip("Mở game qua Steam" if g.appid else "Game thêm tay: hãy mở từ thư mục game")
+
+    def play_game(self):
+        g = self.current()
+        if not g or not g.appid:
+            return
+        if getattr(self, "_running", False):
+            self.toast("App đang xử lý game. Xong việc này rồi hãy mở game.", "warn")
+            return
+        QDesktopServices.openUrl(QUrl(f"steam://rungameid/{g.appid}"))
+        self.toast(f"Đang mở {g.name} qua Steam…", "info")
+
+    def open_game_folder(self):
+        g = self.current()
+        if g and Path(g.path).is_dir():
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(g.path)))
+        elif g:
+            self.toast("Không tìm thấy thư mục game.", "error")
 
     # ------------------------------------------------------------ làm mới toàn bộ + kiểm tra bản Việt hóa cũ
     def refresh_all(self):
@@ -1614,7 +1721,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         while self.news_list.count():
             it = self.news_list.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide(); it.widget().deleteLater()
         lines = []
         if g.update_pending:
             lines.append(f"<span style='color:{theme.GOLD}; font-weight:700'>⬇ Steam có bản cập nhật mới cho game "
@@ -1646,7 +1753,7 @@ class MainWindow(FramelessMixin, QMainWindow):
         while self.news_list.count():
             it = self.news_list.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide(); it.widget().deleteLater()
         if not items:
             lb = QLabel("Chưa có tin cập nhật nào (hoặc không tải được tin từ Steam)."); lb.setObjectName("muted")
             self.news_list.addWidget(lb)
@@ -2058,6 +2165,8 @@ class MainWindow(FramelessMixin, QMainWindow):
             self.bar.busy(False)
             self._busy(False)
             self.btn_cancel.hide()
+            self._translating = False
+            self._show_ai()
 
         def ok(r):
             finish()
@@ -2106,7 +2215,7 @@ class MainWindow(FramelessMixin, QMainWindow):
 
     # ------------------------------------------------------------ hành động
     def start(self):
-        """Bấm "Dịch Việt hóa": quét game, tính chi phí, đọc font để xem trước. Chưa tốn phí."""
+        """Bấm "Dịch ngay": quét game, tính chi phí, đọc font để xem trước. Chưa tốn phí."""
         g = self.current()
         if not g:
             return
@@ -2148,10 +2257,8 @@ class MainWindow(FramelessMixin, QMainWindow):
             why = [*plan.info.warnings, *plan.info.notes][:4]
             msg = (f"Engine: {plan.info.engine}. Không tìm thấy file chữ tiếng Anh dịch được: định dạng "
                    "chưa hỗ trợ hoặc bị mã hóa." + ("".join(f"\n• {w}" for w in why)))
-            self.engine.setText(msg)
-            self.engine.show()
             self._reset_ai()
-            self.btn_go.setText("🌐  Quét lại")
+            self.btn_go.setText("Quét lại")
             be = runtime.backend(g.path) if g and not runtime.unsupported_reason(g.path) else None
             if be and runtime.status(g.path) != "foreign":
                 self.plan_dlg.show_empty(msg + "\n\nGame Unity này có thể dịch khi đang chơi: app cài plugin dịch (không "
@@ -2262,7 +2369,9 @@ class MainWindow(FramelessMixin, QMainWindow):
         fonts = list(self._game_fonts)
         use_rt = self.chk_runtime.isVisible() and self.chk_runtime.isEnabled() and self.chk_runtime.isChecked()
         self.plan_dlg.done(QDialog.Accepted)        # đóng popup, không coi là "hủy"
-        self.btn_cancel.show()
+        self._translating = True
+        self.btn_go.hide(); self.btn_cancel.show()
+        self.job_box.show(); fade_in(self.job_box, 220)
 
         def job(wk):
             rep = pl.translate(plan) if plan.batches else None
@@ -2297,10 +2406,10 @@ class MainWindow(FramelessMixin, QMainWindow):
                        "Hãy mở game để kiểm tra.", "ok")
         elif rep.files_written:
             self.toast(f"Đã ghi {rep.files_written} file; còn {rep.skipped_budget + rep.failed} dòng chưa dịch "
-                       "(chạm trần chi phí hoặc lỗi). Bấm \"Dịch Việt hóa\" lần nữa để dịch tiếp.", "warn")
+                       "(chạm trần chi phí hoặc lỗi). Bấm \"Dịch tiếp\" để dịch tiếp.", "warn")
         else:
             self.toast("Chưa ghi được file nào vào game. " + (rep.messages[-1] if rep.messages else ""), "warn")
-        self.btn_go.setText("🌐  Dịch tiếp / dịch lại" if rep.files_written else "🌐  Dịch Việt hóa")
+        self.btn_go.setText(("Dịch lại" if complete else "Dịch tiếp") if rep.files_written else "Dịch ngay")
         self.btn_go.show()
         self._refresh_restore(self.current())
 

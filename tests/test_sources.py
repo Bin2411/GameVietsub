@@ -92,6 +92,7 @@ def test_mod_category_and_plan_popup(tmp_path):
     w.plan_dlg.set_sources(w.mods[g.key])
     assert not w.plan_dlg.mods.isHidden() and "nên thử" in w.plan_dlg.mods_head.text()
     w.plan_dlg.show()
+    w._filter(); w.list.selectRow(0)
     w._plan = object()
     w.plan_dlg.reject()                                  # bấm Đóng / X: bỏ kết quả quét
     assert w._plan is None and not w.plan_dlg.isVisible() and not w.btn_go.isHidden()

@@ -9,7 +9,7 @@ import pytest
 from vietsub import community as C, news as N, sources as S, wishlist as W
 from vietsub.pool import pmap
 
-REAL_GET = S._get          # conftest khóa mạng bằng cách thay hàm này; ở đây cần thử chính nó
+from conftest import REAL_GET      # conftest khóa mạng bằng cách thay hàm này; ở đây cần thử chính nó
 
 
 @pytest.fixture(autouse=True)
@@ -65,9 +65,11 @@ def test_blocked_page_not_saved_as_none():
 def test_429_waits_and_retries_but_500_is_final(monkeypatch):
     import io
     import urllib.error
-    calls = []
+    calls, me = [], threading.get_ident()
 
     def fake(req, timeout=0):
+        if threading.get_ident() != me:                  # luồng nền còn sót của test giao diện trước đó
+            raise OSError("mạng bị tắt trong test")
         calls.append(req.full_url)
         code = codes.pop(0)
         if code != 200:

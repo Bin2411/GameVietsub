@@ -1,5 +1,22 @@
 # Thay đổi
 
+## 0.2.2 (2026-12-27)
+
+Trang chi tiết game đầy đủ hơn:
+
+- Game có bản Việt hóa sẵn: liệt kê từng bản với tên nhóm, miễn phí hay VIP, ngày cập nhật, còn theo kịp bản game hay
+  đã cũ, và nút mở trang chính thức. App không tự tải bản dịch.
+- Thẻ thao tác nhanh: chơi qua Steam, mở thư mục game, kiểm tra file Việt hóa đã tải, hỏi trợ lý game.
+- Nút "Dịch ngay" (hoặc "Cài để dịch") nằm cùng hàng với dòng tình trạng tiếng Việt, bỏ ô dịch riêng bên dưới. Lúc đang
+  dịch, tiến trình và nút Dừng hiện ngay tại đó.
+- Game đã có tiếng Việt trên Steam hoặc có bản miễn phí không còn hiện thẻ "Bản Việt hóa của app" chỉ vì app còn giữ
+  một bản dịch cũ không dùng tới.
+- Mỗi game chỉ giữ một bản dịch cũ gần nhất. Trước đây mỗi lần khôi phục ngôn ngữ gốc app giữ thêm một bản đầy đủ,
+  game lớn có thể chiếm hàng chục GB.
+- Game dịch bằng app chỉ ghi "Dịch AI bằng app"; các đoạn giải thích dài chuyển vào chú thích khi rê chuột lên nút.
+- Tin cập nhật chuyển sang cột phải; cột trái hiện thêm các thành tựu chưa đạt. Game không có thành tựu thì tin nằm bên trái.
+- Bản Việt hóa quá cũ so với các tin app đọc được không còn bị coi nhầm là "theo kịp bản game".
+
 ## 0.2.1 (2026-12-27)
 
 Mở app nhanh hơn:

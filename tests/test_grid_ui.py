@@ -56,7 +56,7 @@ def test_card_updates_search_and_view(win):
     g = w.games[0]
     w._app_active = lambda x: x is g
     w._refresh_restore(g)
-    assert w.grid.cards[0].footer == "VIỆT HÓA" and w.grid.cards[0].status == "Đã Việt hóa bằng app"
+    assert w.grid.cards[0].footer == "VIỆT HÓA" and w.grid.cards[0].status == "Dịch AI bằng app"
     w.search.setText("bet")
     assert [c.name for c in w.grid.cards] == ["Beta"]
     w.search.setText("khong co")

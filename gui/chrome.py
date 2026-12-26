@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QByteArray, QEasingCurve, QEvent, QPointF, QRectF, QSize, Qt, QVariantAnimation
-from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen,
+from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QIcon, QLinearGradient, QPainter, QPainterPath, QPen,
                            QPixmap, QPolygonF, QRadialGradient)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import QAbstractButton, QFrame, QHBoxLayout, QPushButton, QSizePolicy, QWidget
@@ -27,6 +27,8 @@ _ICONS = {
     "desktop": '<path d="M3 4h18v12H3zM8 20h8M12 16v4"/>',
     "grid": '<path d="M4 4h6v7H4zM14 4h6v7h-6zM4 15h6v5H4zM14 15h6v5h-6z"/>',
     "list": '<path d="M8 6h13M8 12h13M8 18h13M3.500 6h.01M3.500 12h.01M3.500 18h.01"/>',
+    "play": '<path d="M7 4.500l12 7.500-12 7.500z"/>',
+    "folder": '<path d="M3 6h6l2 2.500h10V19H3z"/>',
     "min": '<path d="M6 12h12"/>',
     "max": '<path d="M6.500 6.500h11v11h-11z"/>',
     "restore": '<path d="M5.500 9h9.500v9.500H5.500z"/><path d="M9 9V5.500h9.500V15H15"/>',
@@ -38,6 +40,13 @@ def draw_icon(p: QPainter, name: str, rect: QRectF, color: str) -> None:
     svg = (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="{color}" '
            f'stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">{_ICONS[name]}</svg>')
     QSvgRenderer(QByteArray(svg.encode())).render(p, rect)
+
+
+def line_icon(name: str, color: str = "#ffffff", size: int = 18) -> QIcon:
+    """Biểu tượng nét mảnh để gắn vào nút có chữ."""
+    pm = QPixmap(size * 3, size * 3); pm.fill(Qt.transparent)
+    p = QPainter(pm); draw_icon(p, name, QRectF(pm.rect()), color); p.end()
+    return QIcon(pm)
 
 
 def _fader(w: QWidget, ms: int, on_value) -> QVariantAnimation:

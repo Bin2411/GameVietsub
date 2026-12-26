@@ -100,7 +100,7 @@ class PlanDialog(QDialog):
         self.sub = QLabel(""); self.sub.setObjectName("muted"); self.sub.setWordWrap(True)
         self.sub.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
         lay.addWidget(self.title); lay.addWidget(self.sub)
-        # --- đang quét: hiện ngay khi bấm "Dịch Việt hóa"
+        # --- đang quét: hiện ngay khi bấm "Dịch ngay"
         self.scan_box = QFrame(); self.scan_box.setObjectName("card")
         sl = QVBoxLayout(self.scan_box); sl.setContentsMargins(16, 14, 16, 14); sl.setSpacing(10)
         self.steps = StepBar()
@@ -145,7 +145,7 @@ class PlanDialog(QDialog):
         self.btn_all_mods.clicked.connect(lambda: SourcesDialog(self._game, self._items, self).exec())
 
     def begin_scan(self, game: str):
-        """Mở popup ngay khi bấm "Dịch Việt hóa": quét file chữ, tính chi phí (chưa tốn tiền)."""
+        """Mở popup ngay khi bấm "Dịch ngay": quét file chữ, tính chi phí (chưa tốn tiền)."""
         self.scanning = True
         self._game = game
         self.title.setText(f"Dịch Việt hóa: {game}")
