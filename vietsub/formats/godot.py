@@ -96,7 +96,7 @@ def rscc_decompress(d: bytes) -> bytes | None:
     mode, bs, total = struct.unpack_from("<III", d, 4)
     if mode != 2 or bs <= 0:
         return None
-    from compression import zstd
+    from vietsub.zstd_compat import zstd
     n = (total + bs - 1) // bs
     sizes = struct.unpack_from(f"<{n}I", d, 16)
     pos, out = 16 + 4 * n, bytearray()
@@ -107,7 +107,7 @@ def rscc_decompress(d: bytes) -> bytes | None:
 
 
 def rscc_compress(raw: bytes, bs: int = 4096) -> bytes:
-    from compression import zstd
+    from vietsub.zstd_compat import zstd
     blocks = [zstd.compress(raw[i:i + bs]) for i in range(0, len(raw), bs)]
     return (b"RSCC" + struct.pack("<III", 2, bs, len(raw)) + struct.pack(f"<{len(blocks)}I", *map(len, blocks))
             + b"".join(blocks))

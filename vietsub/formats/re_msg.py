@@ -97,7 +97,7 @@ def _data(f, e, limit: int | None = None) -> bytes:
         d = zlib.decompressobj(-15)
         return d.decompress(raw, limit or 0)
     if c == 2:
-        from compression import zstd
+        from vietsub.zstd_compat import zstd
         dec = zstd.ZstdDecompressor()
         return dec.decompress(raw, limit or -1)
     return b""

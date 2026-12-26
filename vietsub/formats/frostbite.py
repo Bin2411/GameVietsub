@@ -236,7 +236,7 @@ def decompress(raw: bytes) -> bytes:
             out += raw[p:p + dsz]
             p += dsz
         elif kind == 0x0F:
-            from compression import zstd
+            from vietsub.zstd_compat import zstd
             d = zstd.decompress(raw[p:p + csz])
             if len(d) != dsz:
                 raise ValueError("giải nén zstd lỗi")
@@ -256,7 +256,7 @@ def compress(data: bytes, level: int = 9) -> bytes:
 
 
 def _blocks(data: bytes, level: int) -> list[tuple[int, int, bytes]]:
-    from compression import zstd
+    from vietsub.zstd_compat import zstd
     out = []
     for i in range(0, len(data), BLOCK):
         raw = data[i:i + BLOCK]

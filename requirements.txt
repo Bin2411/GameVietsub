@@ -6,3 +6,4 @@ UnityPy>=1.20
 TypeTreeGeneratorAPI>=0.0.10   # dựng lại sơ đồ dữ liệu Unity bị xóa (vd. bảng I2 Localization)
 pycryptodome>=3.20
 lz4>=4.0
+backports.zstd>=1.0; python_version < "3.14"   # nén zstd cho Python cũ (game Godot, Frostbite...)
