@@ -1,6 +1,6 @@
 # Thay đổi
 
-## Chưa phát hành
+## 0.2.3 (2026-12-28)
 
 - Cài gọn hơn: chỉ dùng phần PySide6 cần thiết. Dọn code thừa.
 
