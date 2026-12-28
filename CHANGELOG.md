@@ -1,5 +1,9 @@
 # Thay đổi
 
+## Chưa phát hành
+
+- Cài gọn hơn: chỉ dùng phần PySide6 cần thiết. Dọn code thừa.
+
 ## 0.2.2 (2026-12-27)
 
 Trang chi tiết game đầy đủ hơn:

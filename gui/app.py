@@ -6,7 +6,6 @@ import threading
 import time
 import traceback
 from datetime import datetime
-from html import escape as html_escape
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QFileSystemWatcher, QObject, Qt, QThread, QTimer, QUrl, Signal, Slot
@@ -2283,7 +2282,6 @@ class MainWindow(FramelessMixin, QMainWindow):
         """Điền số liệu, chi phí, font vào popup kết quả quét (gọi lại sau khi đổi model)."""
         pl, plan, fonts = r
         e, units = plan.estimate, plan.units
-        nfiles = len({u.file for u in units})
         self.p_lines.set(f"{len(units):,}")
         free = plan.from_tm + plan.from_dict + plan.kept_names + plan.from_official
         self.p_free.set(f"{free:,}", theme.GREEN if free else theme.TEXT)

@@ -470,7 +470,7 @@ class Builder:
                 return None
             st = self._ring()
             r = st * 0.62
-            k = 0.5523 * r                                 # cung tròn bằng 4 đoạn bậc hai (xấp xỉ)
+            # cung tròn bằng 4 đoạn bậc hai (xấp xỉ)
             cx, cy = r, -r
             pts = [(cx + r, cy), (cx, cy - r), (cx - r, cy), (cx, cy + r)]
             segs_q = []
@@ -588,7 +588,7 @@ class Builder:
     def _gap(self) -> int:
         """Khoảng cách dấu - đầu chữ, đo trên à của font (không có thì 8% chiều cao chữ x)."""
         if self.has("à") and self.has("a"):
-            a, g = bbox(self.glyph("a")), bbox(self.glyph("à"))
+            a = bbox(self.glyph("a"))
             ms = [c for c in self.glyph("à") if bbox([c])[3] < -self.xh * 0.92]
             if ms:
                 return max(10, a[1] - bbox(ms)[3])

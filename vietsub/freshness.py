@@ -11,7 +11,6 @@ Ngoài ra theo dõi thay đổi giữa các lần "Làm mới" (bản Việt hó
 """
 from __future__ import annotations
 
-import json
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
